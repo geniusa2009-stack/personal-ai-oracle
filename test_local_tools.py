@@ -121,6 +121,7 @@ def test_local_tools_are_explicit_and_discoverable():
     assert "local.list_applications" in ids
     assert "local.get_mac_intelligence_status" in ids
     assert {"screen.inspect", "screen.status", "screen.click", "screen.type_text", "screen.scroll"} <= ids
+    assert {"screen.inspect", "screen.status", "screen.click", "screen.type_text", "screen.scroll"} <= ids
 
 
 def test_local_agent_refuses_unrestricted_python_and_system_control_commands():
