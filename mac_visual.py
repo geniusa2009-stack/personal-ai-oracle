@@ -20,16 +20,17 @@ def _apis():
     try:
         import Quartz
         import Vision
+        import ApplicationServices
         from Foundation import NSURL
     except ImportError as exc:
         raise RuntimeError(
             "Install the macOS PyObjC frameworks: Quartz, Vision and ApplicationServices."
         ) from exc
-    return Quartz, Vision, NSURL
+    return Quartz, Vision, NSURL, ApplicationServices
 
 
 def _screen_image():
-    Quartz, Vision, NSURL = _apis()
+    Quartz, Vision, NSURL, _ApplicationServices = _apis()
     if hasattr(Quartz, "CGPreflightScreenCaptureAccess"):
         if not Quartz.CGPreflightScreenCaptureAccess():
             raise ScreenPermissionError(
@@ -94,7 +95,7 @@ def _accessibility_trusted(Quartz) -> bool:
 
 
 def _post_mouse(x: int, y: int, event_type: int, button: int = 0) -> None:
-    Quartz, _Vision, _NSURL = _apis()
+    Quartz, _Vision, _NSURL, _ApplicationServices = _apis()
     if not _accessibility_trusted(Quartz):
         raise ScreenPermissionError(
             "macOS Accessibility permission is missing. Enable Oracle in "
@@ -110,7 +111,7 @@ def _post_mouse(x: int, y: int, event_type: int, button: int = 0) -> None:
 
 
 def click(x: int, y: int, *, button: str = "left", click_count: int = 1) -> dict[str, Any]:
-    Quartz, _Vision, _NSURL = _apis()
+    Quartz, _Vision, _NSURL, _ApplicationServices = _apis()
     if button not in {"left", "right"}:
         raise ValueError("button must be left or right.")
     if isinstance(click_count, bool) or not isinstance(click_count, int) or not 1 <= click_count <= 2:
