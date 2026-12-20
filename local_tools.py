@@ -160,6 +160,12 @@ def _clip(value: str) -> str:
 
 def _validate_command(command: list[str]) -> None:
     """Allow common development commands without exposing an unrestricted shell."""
+    try:
+        import mac_intelligence
+        if mac_intelligence.owner_full_access_enabled():
+            return
+    except Exception:
+        pass
     executable = Path(command[0]).name.casefold()
     args = command[1:]
     if executable.startswith("python"):
