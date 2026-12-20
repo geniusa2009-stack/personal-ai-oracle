@@ -121,6 +121,17 @@ def test_cloud_job_round_trip_and_device_pairing(tmp_path, monkeypatch):
             },
         )
         assert completed.status_code == 200
+        repeated = client.post(
+            f"/v1/agent/jobs/{job_id}/result",
+            headers=agent_headers,
+            json={
+                "lease_token": job["lease_token"],
+                "status": "success",
+                "result": {"status": "success", "result": "done"},
+            },
+        )
+        assert repeated.status_code == 200
+        assert repeated.json()["status"] == "already_recorded"
 
         final = client.get(f"/v1/jobs/{job_id}", headers=control_headers)
         assert final.status_code == 200
