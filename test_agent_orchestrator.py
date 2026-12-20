@@ -405,3 +405,46 @@ def test_agent_pauses_then_resumes_after_exact_owner_approval(monkeypatch, tmp_p
     assert not resumed.get("approval_pending", False)
     with pytest.raises(workflow_checkpoints.CheckpointError):
         workflow_checkpoints.load_checkpoint("user:oracle-owner", paused["checkpoint_id"])
+
+def test_cloud_runtime_routes_owner_policy_mac_actions_to_paired_agent(monkeypatch):
+    import cloud_client
+
+    monkeypatch.setenv("ORACLE_RUNTIME_MODE", "cloud")
+    remote = Mock(return_value={
+        "name": "local.write_file", "status": "success", "result": "written"
+    })
+    monkeypatch.setattr(cloud_client, "execute_remote_tool", remote)
+    tool = next(
+        item for item in agent_orchestrator.available_tools()
+        if item["tool_id"] == "local.write_file"
+    )
+    payload = {"path": "/Users/test/Projects/note.txt", "content": "hello"}
+    result = agent_orchestrator._execute_step(
+        {"tool_id": "local.write_file", "input": json.dumps(payload), "tool": tool},
+        task="Write a note on the paired Mac",
+        memory_scope=None,
+    )
+    assert result["status"] == "success"
+    remote.assert_called_once()
+
+
+def test_cloud_runtime_routes_screen_inspection_to_paired_agent(monkeypatch):
+    import cloud_client
+
+    monkeypatch.setenv("ORACLE_RUNTIME_MODE", "cloud")
+    remote = Mock(return_value={
+        "name": "screen.inspect", "status": "success", "result": "visible text"
+    })
+    monkeypatch.setattr(cloud_client, "execute_remote_tool", remote)
+    tool = next(
+        item for item in agent_orchestrator.available_tools()
+        if item["tool_id"] == "screen.inspect"
+    )
+    result = agent_orchestrator._execute_step(
+        {"tool_id": "screen.inspect", "input": "{}", "tool": tool},
+        task="Inspect the Mac screen",
+        memory_scope=None,
+    )
+    assert result["status"] == "success"
+    remote.assert_called_once()
+
