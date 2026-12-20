@@ -116,21 +116,14 @@ def _execute(job: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, dict):
         return {"name": tool_id, "status": "error", "result": "Invalid remote tool payload."}
 
-    if tool_id.startswith(("local.", "screen.", "desktop.")):
-        import mac_intelligence
-        decision = mac_intelligence.authorize_remote_action(tool_id, payload)
-        if not decision.get("allowed"):
-            return {
-                "name": tool_id,
-                "status": "blocked",
-                "result": "Mac-local policy blocked this remote action: " + str(decision.get("reason", "not_allowed")),
-            }
-        import local_tools
-        # desktop.* additionally passes the local deletion gate and provider policy inside desktop_router.
-        return local_tools.execute(tool_id, payload)
-
-    import web_browser
-    return web_browser.execute(tool_id, payload)
+    import capability_gateway
+    scope = os.environ.get("ORACLE_MEMORY_SCOPE") or os.environ.get("ORACLE_WORKFLOW_SCOPE") or "user:oracle-owner"
+    # One gateway for cloud jobs: Mac-local policy (authorize_remote_action), deletion approval and the audit
+    # chain all happen inside it; desktop.* additionally passes desktop_router's gate and exclusive lease.
+    result = capability_gateway.invoke(capability_gateway.Request(tool_id, payload, scope, actor="cloud"))
+    if result.get("decision") == capability_gateway.DENY and result.get("status") == "blocked":
+        result["result"] = "Mac-local policy blocked this remote action: " + str(result.get("reason", "not_allowed"))
+    return result
 
 
 def _heartbeat_loop(base_url: str, token: str, stop_event: threading.Event) -> None:

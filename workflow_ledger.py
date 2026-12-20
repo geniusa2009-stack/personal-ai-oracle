@@ -115,7 +115,7 @@ def begin_step(
         not isinstance(tool_id, str)
         or len(tool_id) > MAX_TOOL_ID_LENGTH
         or not re.fullmatch(
-            r"(?:local|web|screen|desktop)\.[a-z][a-z0-9_]*|feature:[1-9][0-9]*",
+            r"(?:local|web|screen|desktop|memory|skill|agent|task)\.[a-z][a-z0-9_]*|mcp\.[a-z][a-z0-9_-]*\.[a-z][a-z0-9_-]*|feature:[1-9][0-9]*",
             tool_id.strip(),
         )
     ):
@@ -210,6 +210,24 @@ def reconcile_step(scope: str, workflow_id: str, step_index: int, resolution: st
             """UPDATE oracle_workflow_steps SET status = ?, updated_at = ?
                WHERE workflow_id = ? AND scope = ? AND step_index = ? AND status = 'uncertain'""",
             (RECONCILIATIONS[resolution], _now(), workflow_id, scope, step_index),
+        )
+        conn.commit()
+        return cur.rowcount == 1
+    finally:
+        conn.close()
+
+
+def mark_uncertain(scope: str, workflow_id: str, step_index: int) -> bool:
+    """Crash recovery: a step that was started but never completed may or may not have applied."""
+    scope = _scope(scope)
+    workflow_id = _workflow_id(workflow_id)
+    init_database()
+    conn = get_conn()
+    try:
+        cur = conn.execute(
+            """UPDATE oracle_workflow_steps SET status='uncertain', updated_at=?
+               WHERE workflow_id=? AND scope=? AND step_index=? AND status='running'""",
+            (_now(), workflow_id, scope, step_index),
         )
         conn.commit()
         return cur.rowcount == 1
