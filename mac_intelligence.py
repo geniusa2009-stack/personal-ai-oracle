@@ -15,11 +15,11 @@ READ_ONLY_TOOLS = frozenset({
     "local.list_directory", "local.read_file", "local.find_files",
     "local.get_system_info", "local.list_processes", "local.list_applications",
     "local.get_mac_intelligence_status",
-    "screen.inspect", "screen.status",
     "web.search", "web.navigate", "web.extract", "web.links", "web.open_browser",
 })
 REMOTE_MUTATION_TOOLS = frozenset({
-    "local.write_file", "local.run_command", "local.open_app",
+    "local.write_file", "local.move_path", "local.run_command", "local.open_app",
+    "screen.inspect", "screen.status",
     "screen.click", "screen.type_text", "screen.scroll",
 })
 ALLOWED_POLICY_KEYS = frozenset({
@@ -189,7 +189,7 @@ def authorize_workspace_action(tool_id: str, payload: dict[str, Any]) -> dict[st
 
 def authorize_remote_action(tool_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Enforce the Mac's local policy again, even for authenticated cloud jobs."""
-    if tool_id in READ_ONLY_TOOLS:
+    if tool_id in READ_ONLY_TOOLS and tool_id not in {"screen.inspect", "screen.status"}:
         return {"allowed": True, "reason": "read_only"}
     if tool_id not in REMOTE_MUTATION_TOOLS:
         return {"allowed": False, "reason": "remote_tool_not_enabled"}
@@ -219,7 +219,7 @@ def get_status() -> dict[str, Any]:
             "auto_allow_tools": list(policy["auto_allow_tools"]),
             "auto_run_commands": policy["auto_run_commands"],
             "allowed_applications": list(policy["allowed_applications"]),
-            "screen_capture": "enabled_by_owner_policy" if policy["allow_screen_capture"] else "disabled",
+            "screen_capture": "enabled_by_owner_policy" if (policy["allow_screen_capture"] or policy.get("owner_full_access", False)) else "disabled",
             "admin_operations": "policy_flag_only_not_implemented" if policy["allow_admin_operations"] else "disabled",
         }
     except PolicyConfigurationError:
