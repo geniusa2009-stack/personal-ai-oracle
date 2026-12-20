@@ -224,6 +224,13 @@ def _finish_outbox_job(job_id: str, result: dict[str, Any]) -> None:
     outbox[job_id] = entry
     _write_outbox(outbox)
 
+def _remove_outbox_job(job_id: str) -> None:
+    outbox = _read_outbox()
+    if job_id in outbox:
+        outbox.pop(job_id, None)
+        _write_outbox(outbox)
+
+
 def _flush_outbox(session: requests.Session, base_url: str) -> None:
     outbox = _read_outbox()
     for job_id, entry in list(outbox.items()):
@@ -313,6 +320,7 @@ def run_forever() -> int:
                 },
                 timeout=(10, 30),
             ).raise_for_status()
+            _remove_outbox_job(job_id)
         except requests.RequestException as exc:
             print(f"[Oracle Mac Agent] Cloud connection error: {type(exc).__name__}", file=sys.stderr, flush=True)
             time.sleep(5)
