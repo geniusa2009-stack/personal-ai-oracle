@@ -190,6 +190,44 @@ def complete_step(
         conn.close()
 
 
+def resume_run(scope: str, workflow_id: str, step_index: int) -> bool:
+    """Resume the exact approval-paused run and its already-recorded pending step."""
+    scope = _scope(scope)
+    workflow_id = _workflow_id(workflow_id)
+    if isinstance(step_index, bool) or not isinstance(step_index, int) or not 0 <= step_index < MAX_STEPS_PER_RUN:
+        raise WorkflowLedgerError("step_index is outside the supported range")
+    init_database()
+    conn = get_conn()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        run = conn.execute(
+            "SELECT status FROM oracle_workflow_runs WHERE workflow_id=? AND scope=?",
+            (workflow_id, scope),
+        ).fetchone()
+        step = conn.execute(
+            "SELECT status FROM oracle_workflow_steps WHERE workflow_id=? AND scope=? AND step_index=?",
+            (workflow_id, scope, step_index),
+        ).fetchone()
+        if not run or run["status"] != "partial" or not step or step["status"] != "awaiting_approval":
+            conn.rollback()
+            return False
+        now = _now()
+        conn.execute(
+            "UPDATE oracle_workflow_runs SET status='running',updated_at=?,finished_at=NULL,error_code='' WHERE workflow_id=? AND scope=?",
+            (now, workflow_id, scope),
+        )
+        reset_digest, reset_length = _digest({})
+        conn.execute(
+            """UPDATE oracle_workflow_steps SET status='running',output_digest=?,
+               output_length=?,duration_ms=0,updated_at=?
+               WHERE workflow_id=? AND scope=? AND step_index=? AND status='awaiting_approval'""",
+            (reset_digest, reset_length, now, workflow_id, scope, step_index),
+        )
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
 def finish_run(
     scope: str,
     workflow_id: str,

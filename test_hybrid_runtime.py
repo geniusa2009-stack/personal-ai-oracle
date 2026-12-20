@@ -20,7 +20,8 @@ def test_cloud_control_exposes_only_policy_scoped_mutations():
         "local.list_applications", "local.get_mac_intelligence_status",
     ):
         assert tool_id in cloud_control.ALLOWED_REMOTE_TOOLS
-    for tool_id in ("local.move_path", "local.delete_path", "os.exec", "shell"):
+    assert "local.move_path" in cloud_control.ALLOWED_REMOTE_TOOLS
+    for tool_id in ("local.delete_path", "os.exec", "shell"):
         assert tool_id not in cloud_control.ALLOWED_REMOTE_TOOLS
 
 
@@ -120,6 +121,17 @@ def test_cloud_job_round_trip_and_device_pairing(tmp_path, monkeypatch):
             },
         )
         assert completed.status_code == 200
+        repeated = client.post(
+            f"/v1/agent/jobs/{job_id}/result",
+            headers=agent_headers,
+            json={
+                "lease_token": job["lease_token"],
+                "status": "success",
+                "result": {"status": "success", "result": "done"},
+            },
+        )
+        assert repeated.status_code == 200
+        assert repeated.json()["status"] == "already_recorded"
 
         final = client.get(f"/v1/jobs/{job_id}", headers=control_headers)
         assert final.status_code == 200
@@ -202,3 +214,55 @@ def test_cloud_agent_bounds_oversized_tool_output():
     result = _bound_result({"name": "local.read_file", "status": "success", "result": "x" * 100_000})
     assert result.get("truncated") is True
     assert len(__import__("json").dumps(result).encode("utf-8")) < 65_536
+
+def test_expired_mac_job_is_uncertain_and_not_requeued(tmp_path, monkeypatch):
+    import time
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("ORACLE_CLOUD_DB_PATH", str(tmp_path / "uncertain.db"))
+    monkeypatch.setenv("ORACLE_CLOUD_CONTROL_TOKEN", "c" * 48)
+    monkeypatch.setenv("ORACLE_CLOUD_ENROLLMENT_TOKEN", "e" * 48)
+    cloud_control.init_db()
+    lease_token = "late-result-lease-token"
+    with TestClient(cloud_control.app) as client:
+        paired = client.post(
+            "/v1/devices/pair",
+            headers={"X-Enrollment-Token": "e" * 48},
+            json={"name": "Test Mac"},
+        )
+        device_token = paired.json()["device_token"]
+        device_headers = {"Authorization": "Bearer " + device_token}
+        control_headers = {"Authorization": "Bearer " + "c" * 48}
+        now = time.time()
+        with cloud_control._db_connection() as connection:
+            connection.execute(
+                """INSERT INTO jobs(
+                    job_id,tool_id,tool_input,task,status,created_at,updated_at,
+                    device_id,lease_token_hash,lease_expires
+                ) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    "expired-job", "local.run_command", '{"command":["git","status"]}',
+                    "test uncertain lease", "leased", now - 700, now - 700,
+                    paired.json()["device_id"], cloud_control._hash_token(lease_token), now - 1,
+                ),
+            )
+        next_job = client.get(
+            "/v1/agent/jobs/next", headers=device_headers, params={"wait_seconds": 0}
+        )
+        assert next_job.json() == {"job": None}
+        pending = client.get("/v1/jobs/expired-job", headers=control_headers)
+        assert pending.json()["status"] == "uncertain"
+
+        settled = client.post(
+            "/v1/agent/jobs/expired-job/result",
+            headers=device_headers,
+            json={
+                "lease_token": lease_token,
+                "status": "uncertain",
+                "result": {"status": "uncertain", "result": "not replayed"},
+            },
+        )
+        assert settled.status_code == 200
+        final = client.get("/v1/jobs/expired-job", headers=control_headers)
+        assert final.json()["status"] == "uncertain"
+

@@ -321,16 +321,16 @@ def _execute_step(
             })
         return result
 
-    if tool_id.startswith(("local.", "web.")):
+    if tool_id.startswith(("local.", "web.", "screen.")):
         is_cloud_runtime = os.environ.get("ORACLE_RUNTIME_MODE", "local").strip().lower() == "cloud"
-        if tool_id.startswith("local."):
+        if tool_id.startswith("local.") and is_cloud_runtime and tool_id == "local.delete_path":
+            return {
+                "tool_id": tool_id, "name": step["tool"]["name"],
+                "status": "blocked", "input": "",
+                "result": "Remote deletion remains disabled until a signed one-time owner approval exchange is implemented. Other owner-authorized Mac actions are checked by the Mac-local policy.",
+            }
+        if tool_id.startswith("local.") and not is_cloud_runtime:
             import execution_policy
-            if is_cloud_runtime and tool_id in execution_policy.APPROVAL_TOOLS:
-                return {
-                    "tool_id": tool_id, "name": step["tool"]["name"],
-                    "status": "blocked", "input": "",
-                    "result": "Remote mutation is disabled until a paired-Mac approval capability is implemented. Run this action in local Mac mode.",
-                }
             policy_scope = (
                 memory_scope or os.environ.get("ORACLE_MEMORY_SCOPE")
                 or os.environ.get("ORACLE_WORKFLOW_SCOPE") or "user:oracle-owner"
@@ -380,7 +380,7 @@ def _execute_step(
                         "status": "error",
                         "result": f"Mac agent unavailable or remote task failed: {type(exc).__name__}: {str(exc)[:700]}",
                     }
-        elif tool_id.startswith("local."):
+        elif tool_id.startswith(("local.", "screen.")):
             result = local_tools.execute(tool_id, step["input"])
         else:
             result = web_browser.execute(tool_id, step["input"])
@@ -440,6 +440,7 @@ def _run_core(
     initial_used_tool_calls: set[str] | None = None,
     resume_checkpoint_id: str | None = None,
     initial_pending_step: dict[str, Any] | None = None,
+    resume_existing_step: bool = False,
 ) -> dict[str, Any]:
     """Plan, execute, observe and re-plan using the current local user account."""
     if not isinstance(task, str) or not task.strip():
@@ -468,7 +469,10 @@ def _run_core(
         raise AgentError("Checkpoint contains more completed steps than the configured task limit.")
 
     pending_step = dict(initial_pending_step) if isinstance(initial_pending_step, dict) else None
+    resume_pending_ledger_step = bool(resume_existing_step and pending_step is not None)
     for step_index in range(len(results), allowed_steps):
+        skip_ledger_begin = resume_pending_ledger_step
+        resume_pending_ledger_step = False
         if pending_step is not None:
             candidate_tool_id = pending_step.get("tool_id")
             current_tools = {item["tool_id"]: item for item in available_tools()}
@@ -499,7 +503,7 @@ def _run_core(
             if step is None:
                 break
         step_started = time.monotonic()
-        if workflow_id and workflow_scope:
+        if workflow_id and workflow_scope and not skip_ledger_begin:
             try:
                 import workflow_ledger
                 workflow_ledger.begin_step(
@@ -541,6 +545,8 @@ def _run_core(
                             "tool_id": step["tool_id"],
                             "input": step["input"],
                         },
+                        "workflow_id": workflow_id,
+                        "pending_step_index": step_index,
                     },
                     checkpoint_id=resume_checkpoint_id,
                 )
@@ -654,6 +660,8 @@ def run(
     initial_results: list[dict[str, Any]] = []
     initial_used_tool_calls: set[str] = set()
     initial_pending_step: dict[str, Any] | None = None
+    saved_workflow_id: str | None = None
+    saved_pending_step_index: int | None = None
     if checkpoint_id:
         if task is not None:
             raise AgentError("Pass either a new task or a checkpoint identifier, not both.")
@@ -668,6 +676,8 @@ def run(
         initial_results = state.get("results", [])
         initial_used_tool_calls = set(state.get("used_tool_calls", []))
         initial_pending_step = state.get("pending_step")
+        saved_workflow_id = state.get("workflow_id") if isinstance(state.get("workflow_id"), str) else None
+        saved_pending_step_index = state.get("pending_step_index") if isinstance(state.get("pending_step_index"), int) else None
         if not isinstance(initial_pending_step, dict):
             raise AgentError("Encrypted checkpoint is missing its pending action.")
         if not isinstance(task, str) or not task.strip():
@@ -681,16 +691,31 @@ def run(
         raise AgentError(f"max_steps must be between 1 and {MAX_AGENT_STEPS_HARD_LIMIT}.")
 
     workflow_id = None
+    resume_existing_step = False
     ledger_enabled = os.environ.get("ORACLE_ENABLE_WORKFLOW_LEDGER", "true").strip().lower() not in {
         "0", "false", "no", "off"
     }
     if ledger_enabled:
         try:
             import workflow_ledger
-            workflow_id = workflow_ledger.start_run(
-                resolved_scope, task,
-                max_steps if max_steps is not None else _step_limit(),
-            )
+            if checkpoint_id and saved_workflow_id:
+                try:
+                    resumed = saved_pending_step_index is not None and workflow_ledger.resume_run(
+                        resolved_scope, saved_workflow_id, saved_pending_step_index
+                    )
+                except Exception as exc:
+                    raise AgentError("Could not verify the saved workflow ledger state; refusing to replay.") from exc
+                if not resumed:
+                    raise AgentError("The saved workflow ledger state does not match the approval checkpoint; refusing to replay.")
+                workflow_id = saved_workflow_id
+                resume_existing_step = True
+            else:
+                workflow_id = workflow_ledger.start_run(
+                    resolved_scope, task,
+                    max_steps if max_steps is not None else _step_limit(),
+                )
+        except AgentError:
+            raise
         except Exception:
             workflow_id = None
 
@@ -702,6 +727,7 @@ def run(
             initial_used_tool_calls=initial_used_tool_calls,
             resume_checkpoint_id=checkpoint_id,
             initial_pending_step=initial_pending_step,
+            resume_existing_step=resume_existing_step,
         )
     except Exception as exc:
         if workflow_id:

@@ -18,10 +18,12 @@ READ_ONLY_TOOLS = frozenset({
     "web.search", "web.navigate", "web.extract", "web.links", "web.open_browser",
 })
 REMOTE_MUTATION_TOOLS = frozenset({
-    "local.write_file", "local.run_command", "local.open_app",
+    "local.write_file", "local.move_path", "local.run_command", "local.open_app",
+    "screen.inspect", "screen.status",
+    "screen.click", "screen.type_text", "screen.scroll",
 })
 ALLOWED_POLICY_KEYS = frozenset({
-    "version", "trusted_workspaces", "auto_allow_tools",
+    "version", "owner_full_access", "trusted_workspaces", "auto_allow_tools",
     "auto_run_commands", "allowed_applications",
     "allow_screen_capture", "allow_admin_operations",
 })
@@ -43,6 +45,7 @@ def _load_policy() -> dict[str, Any]:
     if not path.exists():
         return {
             "version": 1,
+            "owner_full_access": False,
             "trusted_workspaces": [],
             "auto_allow_tools": [],
             "auto_run_commands": [],
@@ -66,6 +69,10 @@ def _load_policy() -> dict[str, Any]:
             data[key] = []
         if not isinstance(data[key], list):
             raise PolicyConfigurationError(f"{key} must be a JSON array.")
+    if "owner_full_access" not in data:
+        data["owner_full_access"] = False
+    if not isinstance(data["owner_full_access"], bool):
+        raise PolicyConfigurationError("owner_full_access must be true or false.")
     for key in ("allow_screen_capture", "allow_admin_operations"):
         if key not in data:
             data[key] = False
@@ -134,10 +141,20 @@ def authorize_workspace_action(tool_id: str, payload: dict[str, Any]) -> dict[st
     """Authorize only an explicitly configured action inside a configured workspace."""
     try:
         policy = _load_policy()
-        # Move and delete are deliberately never covered by trusted-workspace
-        # automation; they continue through the exact one-time approval gate.
-        if tool_id in {"local.move_path", "local.delete_path"}:
+        # Deletion always requires an exact one-time owner approval.
+        if tool_id == "local.delete_path":
             return {"allowed": False, "reason": "explicit_approval_required"}
+        if tool_id == "local.run_command":
+            import command_safety
+            if command_safety.command_may_delete(payload.get("command")):
+                return {"allowed": False, "reason": "explicit_approval_required"}
+        if tool_id in {"screen.inspect", "screen.status", "screen.click", "screen.type_text", "screen.scroll"}:
+            if not (policy.get("allow_screen_capture", False) or policy.get("owner_full_access", False)):
+                return {"allowed": False, "reason": "screen_access_disabled_in_local_policy"}
+            return {"allowed": True, "reason": "owner_enabled_screen_control"}
+        if policy.get("owner_full_access", False) and tool_id in {"local.write_file", "local.move_path", "local.run_command", "local.open_app"}:
+            return {"allowed": True, "reason": "owner_full_access"}
+
         auto_tools = set(policy["auto_allow_tools"])
         if tool_id not in auto_tools:
             return {"allowed": False, "reason": "manual_approval_required"}
@@ -175,7 +192,7 @@ def authorize_workspace_action(tool_id: str, payload: dict[str, Any]) -> dict[st
 
 def authorize_remote_action(tool_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Enforce the Mac's local policy again, even for authenticated cloud jobs."""
-    if tool_id in READ_ONLY_TOOLS:
+    if tool_id in READ_ONLY_TOOLS and tool_id not in {"screen.inspect", "screen.status"}:
         return {"allowed": True, "reason": "read_only"}
     if tool_id not in REMOTE_MUTATION_TOOLS:
         return {"allowed": False, "reason": "remote_tool_not_enabled"}
@@ -185,6 +202,14 @@ def authorize_remote_action(tool_id: str, payload: dict[str, Any]) -> dict[str, 
     return {"allowed": True, "reason": decision["reason"]}
 
 
+def owner_full_access_enabled() -> bool:
+    """Return the locally configured owner-authorized full execution mode."""
+    try:
+        return bool(_load_policy().get("owner_full_access", False))
+    except PolicyConfigurationError:
+        return False
+
+
 def get_status() -> dict[str, Any]:
     try:
         policy = _load_policy()
@@ -192,11 +217,12 @@ def get_status() -> dict[str, Any]:
         return {
             "status": "ready",
             "policy_version": 1,
+            "owner_full_access": policy.get("owner_full_access", False),
             "trusted_workspaces": [str(root) for root in roots],
             "auto_allow_tools": list(policy["auto_allow_tools"]),
             "auto_run_commands": policy["auto_run_commands"],
             "allowed_applications": list(policy["allowed_applications"]),
-            "screen_capture": "opted_in_but_not_integrated" if policy["allow_screen_capture"] else "disabled",
+            "screen_capture": "enabled_by_owner_policy" if (policy["allow_screen_capture"] or policy.get("owner_full_access", False)) else "disabled",
             "admin_operations": "policy_flag_only_not_implemented" if policy["allow_admin_operations"] else "disabled",
         }
     except PolicyConfigurationError:

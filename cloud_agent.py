@@ -19,6 +19,7 @@ REMOTE_TOOLS = {
     "local.list_directory",
     "local.read_file",
     "local.write_file",
+    "local.move_path",
     "local.find_files",
     "local.run_command",
     "local.open_app",
@@ -26,6 +27,11 @@ REMOTE_TOOLS = {
     "local.list_processes",
     "local.list_applications",
     "local.get_mac_intelligence_status",
+    "screen.inspect",
+    "screen.status",
+    "screen.click",
+    "screen.type_text",
+    "screen.scroll",
     "web.search",
     "web.navigate",
     "web.extract",
@@ -177,6 +183,84 @@ def _bound_result(result: dict[str, Any], maximum_bytes: int = 50_000) -> dict[s
     return bounded
 
 
+def _outbox_path() -> Path:
+    return Path.home() / ".personal_ai_oracle" / "execution-outbox.json"
+
+def _read_outbox() -> dict[str, Any]:
+    path = _outbox_path()
+    if not path.exists():
+        return {}
+    if path.is_symlink() or path.stat().st_size > 5 * 1024 * 1024:
+        raise RuntimeError("Execution outbox is unsafe or exceeds its size limit.")
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("Execution outbox cannot be read; refusing to replay jobs.") from exc
+    if not isinstance(value, dict):
+        raise RuntimeError("Execution outbox has an invalid format; refusing to replay jobs.")
+    return value
+
+def _write_outbox(value: dict[str, Any]) -> None:
+    path = _outbox_path()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(path.parent, 0o700)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(value, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    os.chmod(temporary, 0o600)
+    with temporary.open("rb") as stream:
+        os.fsync(stream.fileno())
+    temporary.replace(path)
+    os.chmod(path, 0o600)
+
+def _begin_outbox_job(job_id: str, lease_token: str) -> None:
+    outbox = _read_outbox()
+    outbox.setdefault(job_id, {"state": "started", "lease_token": lease_token, "started_at": time.time()})
+    _write_outbox(outbox)
+
+def _finish_outbox_job(job_id: str, result: dict[str, Any]) -> None:
+    outbox = _read_outbox()
+    entry = outbox.get(job_id, {})
+    entry.update({"state": "done", "result": result, "finished_at": time.time()})
+    outbox[job_id] = entry
+    _write_outbox(outbox)
+
+def _remove_outbox_job(job_id: str) -> None:
+    outbox = _read_outbox()
+    if job_id in outbox:
+        outbox.pop(job_id, None)
+        _write_outbox(outbox)
+
+
+def _flush_outbox(session: requests.Session, base_url: str) -> None:
+    outbox = _read_outbox()
+    for job_id, entry in list(outbox.items()):
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("state") == "started":
+            result = {"name": "remote-job", "status": "uncertain", "result": "The Mac agent restarted after recording the job start. The action was not replayed because its outcome is unknown."}
+            entry.update({"state": "done", "result": result, "finished_at": time.time()})
+            outbox[job_id] = entry
+            _write_outbox(outbox)
+        if entry.get("state") != "done" or not isinstance(entry.get("lease_token"), str):
+            continue
+        result = entry.get("result")
+        if not isinstance(result, dict):
+            continue
+        status = result.get("status", "error")
+        if status not in {"success", "error", "blocked", "uncertain"}:
+            status = "error"
+        try:
+            response = session.post(
+                f"{base_url}/v1/agent/jobs/{job_id}/result",
+                json={"lease_token": entry["lease_token"], "status": status, "result": result},
+                timeout=(10, 30),
+            )
+            response.raise_for_status()
+        except requests.RequestException:
+            continue
+        outbox.pop(job_id, None)
+        _write_outbox(outbox)
+
 def run_forever() -> int:
     global STOPPING
     load_local_environment()
@@ -199,6 +283,7 @@ def run_forever() -> int:
     while not STOPPING:
         try:
             session.post(f"{base_url}/v1/agent/heartbeat", timeout=(10, 20)).raise_for_status()
+            _flush_outbox(session, base_url)
             response = session.get(
                 f"{base_url}/v1/agent/jobs/next",
                 params={"wait_seconds": 20},
@@ -209,12 +294,25 @@ def run_forever() -> int:
             if not job.get("job_id"):
                 continue
             lease_token = job.get("lease_token")
-            result = _bound_result(_execute(job))
+            job_id = str(job["job_id"])
+            outbox = _read_outbox()
+            existing = outbox.get(job_id)
+            if isinstance(existing, dict) and existing.get("state") == "done":
+                result = existing.get("result")
+                if not isinstance(result, dict):
+                    result = {"name": str(job.get("tool_id")), "status": "uncertain", "result": "Saved execution result is invalid; refusing to replay."}
+            elif isinstance(existing, dict) and existing.get("state") == "started":
+                result = {"name": str(job.get("tool_id")), "status": "uncertain", "result": "A previous execution attempt started but did not durably record its result. Oracle will not replay it automatically."}
+                _finish_outbox_job(job_id, result)
+            else:
+                _begin_outbox_job(job_id, str(lease_token or ""))
+                result = _bound_result(_execute(job))
+                _finish_outbox_job(job_id, result)
             status = result.get("status", "error")
-            if status not in {"success", "error", "blocked"}:
+            if status not in {"success", "error", "blocked", "uncertain"}:
                 status = "error"
             session.post(
-                f"{base_url}/v1/agent/jobs/{job['job_id']}/result",
+                f"{base_url}/v1/agent/jobs/{job_id}/result",
                 json={
                     "lease_token": lease_token,
                     "status": status,
@@ -222,6 +320,7 @@ def run_forever() -> int:
                 },
                 timeout=(10, 30),
             ).raise_for_status()
+            _remove_outbox_job(job_id)
         except requests.RequestException as exc:
             print(f"[Oracle Mac Agent] Cloud connection error: {type(exc).__name__}", file=sys.stderr, flush=True)
             time.sleep(5)

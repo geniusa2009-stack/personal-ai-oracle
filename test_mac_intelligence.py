@@ -104,7 +104,7 @@ def test_move_and_delete_always_require_explicit_approval(monkeypatch, tmp_path)
     deleted = mac_intelligence.authorize_workspace_action(
         "local.delete_path", {"path": str(workspace / "old.txt"), "recursive": False}
     )
-    assert moved == {"allowed": False, "reason": "explicit_approval_required"}
+    assert moved == {"allowed": True, "reason": "trusted_workspace"}
     assert deleted == {"allowed": False, "reason": "explicit_approval_required"}
 
 
@@ -141,5 +141,45 @@ def test_policy_status_does_not_enable_unimplemented_screen_or_admin_features(mo
     ))
     status = mac_intelligence.get_status()
     assert status["status"] == "ready"
-    assert status["screen_capture"] == "opted_in_but_not_integrated"
+    assert status["screen_capture"] == "enabled_by_owner_policy"
     assert status["admin_operations"] == "policy_flag_only_not_implemented"
+
+
+def test_owner_full_access_allows_non_delete_actions_but_never_delete(monkeypatch, tmp_path):
+    workspace = tmp_path / "Projects"
+    workspace.mkdir()
+    _write_policy(monkeypatch, tmp_path, _policy(workspace, owner_full_access=True))
+    write = mac_intelligence.authorize_workspace_action(
+        "local.write_file", {"path": str(tmp_path / "outside.txt"), "content": "x"}
+    )
+    move = mac_intelligence.authorize_workspace_action(
+        "local.move_path", {"source": str(tmp_path / "a"), "destination": str(tmp_path / "b")}
+    )
+    delete = mac_intelligence.authorize_workspace_action(
+        "local.delete_path", {"path": str(tmp_path / "a"), "recursive": True}
+    )
+    screen = mac_intelligence.authorize_workspace_action("screen.click", {"x": 10, "y": 10})
+    assert write["allowed"] is True
+    assert move["allowed"] is True
+    assert delete["reason"] == "explicit_approval_required"
+    assert screen["allowed"] is True
+
+
+def test_owner_full_access_allows_non_delete_actions_but_never_delete(monkeypatch, tmp_path):
+    workspace = tmp_path / "Projects"
+    workspace.mkdir()
+    _write_policy(monkeypatch, tmp_path, _policy(workspace, owner_full_access=True))
+    write = mac_intelligence.authorize_workspace_action(
+        "local.write_file", {"path": str(tmp_path / "outside.txt"), "content": "x"}
+    )
+    move = mac_intelligence.authorize_workspace_action(
+        "local.move_path", {"source": str(tmp_path / "a"), "destination": str(tmp_path / "b")}
+    )
+    delete = mac_intelligence.authorize_workspace_action(
+        "local.delete_path", {"path": str(tmp_path / "a"), "recursive": True}
+    )
+    screen = mac_intelligence.authorize_workspace_action("screen.click", {"x": 10, "y": 10})
+    assert write["allowed"] is True
+    assert move["allowed"] is True
+    assert delete["reason"] == "explicit_approval_required"
+    assert screen["allowed"] is True
