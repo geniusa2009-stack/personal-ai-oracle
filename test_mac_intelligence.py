@@ -163,3 +163,23 @@ def test_owner_full_access_allows_non_delete_actions_but_never_delete(monkeypatc
     assert move["allowed"] is True
     assert delete["reason"] == "explicit_approval_required"
     assert screen["allowed"] is True
+
+
+def test_owner_full_access_allows_non_delete_actions_but_never_delete(monkeypatch, tmp_path):
+    workspace = tmp_path / "Projects"
+    workspace.mkdir()
+    _write_policy(monkeypatch, tmp_path, _policy(workspace, owner_full_access=True))
+    write = mac_intelligence.authorize_workspace_action(
+        "local.write_file", {"path": str(tmp_path / "outside.txt"), "content": "x"}
+    )
+    move = mac_intelligence.authorize_workspace_action(
+        "local.move_path", {"source": str(tmp_path / "a"), "destination": str(tmp_path / "b")}
+    )
+    delete = mac_intelligence.authorize_workspace_action(
+        "local.delete_path", {"path": str(tmp_path / "a"), "recursive": True}
+    )
+    screen = mac_intelligence.authorize_workspace_action("screen.click", {"x": 10, "y": 10})
+    assert write["allowed"] is True
+    assert move["allowed"] is True
+    assert delete["reason"] == "explicit_approval_required"
+    assert screen["allowed"] is True
