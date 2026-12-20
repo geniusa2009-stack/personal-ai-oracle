@@ -699,9 +699,13 @@ def run(
         try:
             import workflow_ledger
             if checkpoint_id and saved_workflow_id:
-                if saved_pending_step_index is None or not workflow_ledger.resume_run(
-                    resolved_scope, saved_workflow_id, saved_pending_step_index
-                ):
+                try:
+                    resumed = saved_pending_step_index is not None and workflow_ledger.resume_run(
+                        resolved_scope, saved_workflow_id, saved_pending_step_index
+                    )
+                except Exception as exc:
+                    raise AgentError("Could not verify the saved workflow ledger state; refusing to replay.") from exc
+                if not resumed:
                     raise AgentError("The saved workflow ledger state does not match the approval checkpoint; refusing to replay.")
                 workflow_id = saved_workflow_id
                 resume_existing_step = True
