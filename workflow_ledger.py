@@ -216,11 +216,12 @@ def resume_run(scope: str, workflow_id: str, step_index: int) -> bool:
             "UPDATE oracle_workflow_runs SET status='running',updated_at=?,finished_at=NULL,error_code='' WHERE workflow_id=? AND scope=?",
             (now, workflow_id, scope),
         )
+        reset_digest, reset_length = _digest({})
         conn.execute(
-            """UPDATE oracle_workflow_steps SET status='running',output_digest=NULL,
-               output_length=NULL,duration_ms=NULL,updated_at=?
+            """UPDATE oracle_workflow_steps SET status='running',output_digest=?,
+               output_length=?,duration_ms=0,updated_at=?
                WHERE workflow_id=? AND scope=? AND step_index=? AND status='awaiting_approval'""",
-            (now, workflow_id, scope, step_index),
+            (reset_digest, reset_length, now, workflow_id, scope, step_index),
         )
         conn.commit()
         return True
