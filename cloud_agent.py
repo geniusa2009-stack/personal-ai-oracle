@@ -19,6 +19,7 @@ REMOTE_TOOLS = {
     "local.list_directory",
     "local.read_file",
     "local.write_file",
+    "local.move_path",
     "local.find_files",
     "local.run_command",
     "local.open_app",
