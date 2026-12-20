@@ -321,16 +321,16 @@ def _execute_step(
             })
         return result
 
-    if tool_id.startswith(("local.", "web.")):
+    if tool_id.startswith(("local.", "web.", "screen.")):
         is_cloud_runtime = os.environ.get("ORACLE_RUNTIME_MODE", "local").strip().lower() == "cloud"
-        if tool_id.startswith("local."):
+        if tool_id.startswith("local.") and is_cloud_runtime and tool_id == "local.delete_path":
+            return {
+                "tool_id": tool_id, "name": step["tool"]["name"],
+                "status": "blocked", "input": "",
+                "result": "Remote deletion remains disabled until a signed one-time owner approval exchange is implemented. Other owner-authorized Mac actions are checked by the Mac-local policy.",
+            }
+        if tool_id.startswith("local.") and not is_cloud_runtime:
             import execution_policy
-            if is_cloud_runtime and tool_id == "local.delete_path":
-                return {
-                    "tool_id": tool_id, "name": step["tool"]["name"],
-                    "status": "blocked", "input": "",
-                    "result": "Remote deletion remains disabled until a signed one-time owner approval exchange is implemented. Other owner-authorized Mac actions are checked by the Mac-local policy.",
-                }
             policy_scope = (
                 memory_scope or os.environ.get("ORACLE_MEMORY_SCOPE")
                 or os.environ.get("ORACLE_WORKFLOW_SCOPE") or "user:oracle-owner"
@@ -380,7 +380,7 @@ def _execute_step(
                         "status": "error",
                         "result": f"Mac agent unavailable or remote task failed: {type(exc).__name__}: {str(exc)[:700]}",
                     }
-        elif tool_id.startswith("local."):
+        elif tool_id.startswith(("local.", "screen.")):
             result = local_tools.execute(tool_id, step["input"])
         else:
             result = web_browser.execute(tool_id, step["input"])
