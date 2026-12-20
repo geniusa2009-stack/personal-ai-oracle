@@ -123,11 +123,22 @@ TOOL_DEFINITIONS = [
     { "tool_id": "screen.click", "name": "Click Mac screen", "description": "Click screen coordinates using macOS accessibility input events.", "input_schema": {"x": "integer", "y": "integer", "button": "string?", "click_count": "integer?"} },
     { "tool_id": "screen.type_text", "name": "Type on Mac screen", "description": "Type text into the focused UI element.", "input_schema": {"text": "string"} },
     { "tool_id": "screen.scroll", "name": "Scroll Mac screen", "description": "Scroll at screen coordinates.", "input_schema": {"x": "integer", "y": "integer", "delta_y": "integer?", "delta_x": "integer?"} },
+    { "tool_id": "desktop.mcp_status", "name": "Peekaboo status", "description": "Peekaboo integration status from the owner's local policy. Never launches Peekaboo.", "input_schema": {} },
 ]
 
 
+def _peekaboo_tool_definitions() -> list[dict[str, Any]]:
+    """Oracle-owned logical desktop tools backed by Peekaboo (reviewed allowlist, see peekaboo_mcp)."""
+    import peekaboo_mcp
+    return [
+        {"tool_id": tool.tool_id, "name": tool.tool_id, "description": tool.description + " Requires owner policy; deletion always needs owner approval.",
+         "input_schema": {name: "any?" for name in sorted(tool.args)}}
+        for tool in peekaboo_mcp.LOGICAL_TOOLS.values()
+    ]
+
+
 def available_tools() -> list[dict[str, Any]]:
-    return [dict(tool) for tool in TOOL_DEFINITIONS]
+    return [dict(tool) for tool in TOOL_DEFINITIONS] + _peekaboo_tool_definitions()
 
 
 def _payload(value: str | dict) -> dict[str, Any]:
@@ -408,6 +419,9 @@ def _execute(tool_id: str, tool_input: str | dict) -> dict[str, Any]:
         if tool_id == "screen.scroll":
             import mac_visual
             return _success(tool_id, json.dumps(mac_visual.scroll(data.get("x"), data.get("y"), delta_y=data.get("delta_y", -3), delta_x=data.get("delta_x", 0)), ensure_ascii=False), started)
+        if tool_id.startswith("desktop."):
+            import peekaboo_mcp
+            return peekaboo_mcp.run_logical_tool(tool_id, data, started)
         raise ValueError(f"unknown local tool: {tool_id}")
 
     except subprocess.TimeoutExpired:
