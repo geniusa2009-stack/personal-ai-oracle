@@ -415,9 +415,11 @@ async def next_job(
         init_db()
         with _db_connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            # An expired lease is not proof that the action never ran.
+            # Mark it uncertain and preserve its lease token for a late durable result.
+            # Never automatically replay an action with an unknown outcome.
             connection.execute(
-                """UPDATE jobs SET status='queued',device_id=NULL,lease_token_hash=NULL,
-                   lease_expires=NULL,updated_at=?
+                """UPDATE jobs SET status='uncertain',updated_at=?
                    WHERE status='leased' AND lease_expires < ?""",
                 (now, now),
             )
@@ -467,7 +469,7 @@ async def complete_job(
         raise HTTPException(status_code=422, detail="JSON object required")
     lease_token = body.get("lease_token")
     status = body.get("status")
-    if not isinstance(lease_token, str) or status not in {"success", "error", "blocked"}:
+    if not isinstance(lease_token, str) or status not in {"success", "error", "blocked", "uncertain"}:
         raise HTTPException(status_code=422, detail="Invalid job result")
     result_json = _json_size(body.get("result", {}), MAX_RESULT_BYTES)
     now = time.time()
@@ -475,7 +477,7 @@ async def complete_job(
     with _db_connection() as connection:
         row = connection.execute(
             """SELECT lease_token_hash FROM jobs
-               WHERE job_id=? AND device_id=? AND status='leased'""",
+               WHERE job_id=? AND device_id=? AND status IN ('leased','uncertain')""",
             (job_id, device["device_id"]),
         ).fetchone()
         if row is None or not secrets.compare_digest(
