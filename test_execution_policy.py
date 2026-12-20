@@ -90,3 +90,27 @@ def test_command_preview_redacts_authorization_header(monkeypatch, tmp_path):
     preview = json.dumps(result["preview"])
     assert "super-secret-token-value" not in preview
     assert "[REDACTED]" in preview
+
+def test_detected_delete_commands_require_approval_even_in_owner_full_access(monkeypatch, tmp_path):
+    import mac_intelligence
+
+    _database(monkeypatch, tmp_path)
+    policy_path = tmp_path / "mac_intelligence.json"
+    policy_path.write_text(
+        json.dumps({"version": 1, "owner_full_access": True}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ORACLE_MAC_INTELLIGENCE_POLICY_FILE", str(policy_path))
+    payload = {"command": ["rm", "-rf", "/tmp/oracle-test"]}
+    pending = execution_policy.authorize_action(
+        "local.run_command", payload, scope="owner-a"
+    )
+    assert pending["allowed"] is False
+    assert pending["reason"] == "human_approval_required"
+    assert pending["preview"]["operation"] == "run_command"
+    assert execution_policy.decide_approval(
+        pending["approval_id"], scope="owner-a", approve=True
+    ) is True
+    assert execution_policy.authorize_action(
+        "local.run_command", payload, scope="owner-a"
+    )["reason"] == "one_time_approval"
