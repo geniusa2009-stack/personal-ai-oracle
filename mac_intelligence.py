@@ -141,8 +141,7 @@ def authorize_workspace_action(tool_id: str, payload: dict[str, Any]) -> dict[st
     """Authorize only an explicitly configured action inside a configured workspace."""
     try:
         policy = _load_policy()
-        # Move and delete are deliberately never covered by trusted-workspace
-        # automation; they continue through the exact one-time approval gate.
+        # Deletion always requires an exact one-time owner approval.
         if tool_id == "local.delete_path":
             return {"allowed": False, "reason": "explicit_approval_required"}
         if tool_id in {"screen.inspect", "screen.status", "screen.click", "screen.type_text", "screen.scroll"}:
