@@ -105,6 +105,7 @@ Create `~/.personal_ai_oracle/mac_intelligence.json` on the Mac (permissions: `c
 ```json
 {
   "version": 1,
+  "owner_full_access": true,
   "trusted_workspaces": ["~/Projects"],
   "auto_allow_tools": ["local.write_file", "local.run_command", "local.open_app"],
   "auto_run_commands": [
