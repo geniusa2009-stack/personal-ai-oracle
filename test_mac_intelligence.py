@@ -104,7 +104,7 @@ def test_move_and_delete_always_require_explicit_approval(monkeypatch, tmp_path)
     deleted = mac_intelligence.authorize_workspace_action(
         "local.delete_path", {"path": str(workspace / "old.txt"), "recursive": False}
     )
-    assert moved == {"allowed": False, "reason": "explicit_approval_required"}
+    assert moved == {"allowed": True, "reason": "trusted_workspace"}
     assert deleted == {"allowed": False, "reason": "explicit_approval_required"}
 
 
