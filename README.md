@@ -118,14 +118,14 @@ Create `~/.personal_ai_oracle/mac_intelligence.json` on the Mac (permissions: `c
     ["python3", "-m", "compileall"]
   ],
   "allowed_applications": ["Visual Studio Code", "Terminal"],
-  "allow_screen_capture": false,
+  "allow_screen_capture": true,
   "allow_admin_operations": false
 }
 ```
 
 The `trusted_workspaces` entries must point to existing absolute directories after `~` expansion. You can also set `ORACLE_TRUSTED_WORKSPACES` to an OS path-separator-delimited list. The Mac agent resolves paths locally (including symlinks) and checks every source/destination or command working directory against those roots.
 
-Automatic file writing is available only when `local.write_file` is explicitly listed and the destination is inside a trusted workspace. Automatic command execution additionally requires an argv prefix in `auto_run_commands`, a trusted working directory, and the existing built-in executable/subcommand allowlist; commands always use an argv array with `shell=false`. Application launch is limited to exact names in `allowed_applications`. These settings are read locally by the Mac agent; a cloud job cannot expand them.
+When owner_full_access is false, automatic file writing requires local.write_file in auto_allow_tools and a destination inside a trusted workspace. Automatic command execution additionally requires a configured argv prefix, trusted working directory and built-in executable/subcommand allowlist. When owner_full_access is true, these workspace and command-prefix restrictions are lifted for non-delete operations, but the Mac still makes the final local authorization decision.
 
 When owner_full_access is true, Oracle can read, write, move files, launch applications and run arbitrary argv commands with the permissions of the logged-in Mac account, without trusted-workspace or command-prefix allowlists. Commands still use shell=false. File and folder deletion is not included in this mode and must go through the exact one-time owner approval workflow. Do not enable this mode on a shared or untrusted account.
 
