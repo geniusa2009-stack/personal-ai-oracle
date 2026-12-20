@@ -20,7 +20,8 @@ def test_cloud_control_exposes_only_policy_scoped_mutations():
         "local.list_applications", "local.get_mac_intelligence_status",
     ):
         assert tool_id in cloud_control.ALLOWED_REMOTE_TOOLS
-    for tool_id in ("local.move_path", "local.delete_path", "os.exec", "shell"):
+    assert "local.move_path" in cloud_control.ALLOWED_REMOTE_TOOLS
+    for tool_id in ("local.delete_path", "os.exec", "shell"):
         assert tool_id not in cloud_control.ALLOWED_REMOTE_TOOLS
 
 
