@@ -129,8 +129,13 @@ TOOL_DEFINITIONS = [
 
 def _peekaboo_tool_definitions() -> list[dict[str, Any]]:
     """Oracle-owned logical desktop tools backed by Peekaboo (reviewed allowlist, see peekaboo_mcp)."""
+    import desktop_router
     import peekaboo_mcp
-    return [
+    unified = [
+        {"tool_id": tid, "name": tid, "description": text, "input_schema": {"verb": "string?", "app": "string?", "target": "string?"}}
+        for tid, text in desktop_router.TOOL_HELP.items()
+    ]
+    return unified + [
         {"tool_id": tool.tool_id, "name": tool.tool_id, "description": tool.description + " Requires owner policy; deletion always needs owner approval.",
          "input_schema": {name: "any?" for name in sorted(tool.args)}}
         for tool in peekaboo_mcp.LOGICAL_TOOLS.values()
@@ -419,6 +424,9 @@ def _execute(tool_id: str, tool_input: str | dict) -> dict[str, Any]:
         if tool_id == "screen.scroll":
             import mac_visual
             return _success(tool_id, json.dumps(mac_visual.scroll(data.get("x"), data.get("y"), delta_y=data.get("delta_y", -3), delta_x=data.get("delta_x", 0)), ensure_ascii=False), started)
+        if tool_id in {"desktop.status", "desktop.observe", "desktop.act"}:
+            import desktop_router
+            return desktop_router.run_desktop_tool(tool_id, data, started)
         if tool_id.startswith("desktop."):
             import peekaboo_mcp
             return peekaboo_mcp.run_logical_tool(tool_id, data, started)

@@ -632,7 +632,9 @@ LOGICAL_TOOLS: dict[str, LogicalTool] = {t.tool_id: t for t in [
                 kind="action", action_values=_f("list", "switch", "move-window"),
                 mutating_actions=_f("switch", "move-window"), foreground_actions=_f("switch")),
 ]}
-UPSTREAM_ALLOWLIST = frozenset(t.upstream for t in LOGICAL_TOOLS.values())
+# Extra upstream tools reachable only through desktop_router (policy-gated, owner_full_access verbs).
+ROUTER_ONLY_UPSTREAM = frozenset({"set_value", "action"})
+UPSTREAM_ALLOWLIST = frozenset(t.upstream for t in LOGICAL_TOOLS.values()) | ROUTER_ONLY_UPSTREAM
 # Deliberately never exposed: shell, clipboard, paste, set_value, select_text, action, move, browser,
 # agent, capture (recording), sleep, and app action "open" (arbitrary file/URL open).
 
@@ -666,19 +668,8 @@ def _strings(value: Any) -> Iterator[str]:
 
 
 def _typed_text_may_delete(text: str) -> bool:
-    try:
-        import command_safety
-    except ImportError:
-        return True  # fail closed
-    for line in text.splitlines() or [text]:
-        try:
-            tokens = shlex.split(line)
-        except ValueError:
-            tokens = line.split()
-        if tokens and (command_safety.command_may_delete(tokens)
-                       or command_safety.command_may_delete(["sh", "-c", line])):
-            return True
-    return False
+    import desktop_gate  # single implementation of shell-deletion detection
+    return desktop_gate.shell_text_may_delete(text)
 
 
 def classify(tool_id: str, arguments: Any) -> Classification:
@@ -751,16 +742,27 @@ def _check_image_path(image_path: str) -> None:
 
 # ------------------------------------------------------------- operation journal / recovery
 _CORRELATION: contextvars.ContextVar[str] = contextvars.ContextVar("peekaboo_correlation", default="")
+_SCOPE: contextvars.ContextVar[str] = contextvars.ContextVar("peekaboo_scope", default="")
+
+
+def current_correlation() -> str:
+    return _CORRELATION.get() or "no-workflow:-"
+
+
+def current_scope() -> str:
+    return _SCOPE.get()
 
 
 @contextlib.contextmanager
-def correlation_context(workflow_id: str | None, step_index: int | None) -> Iterator[None]:
-    """Tie journal entries to the workflow ledger run/step that caused them."""
+def correlation_context(workflow_id: str | None, step_index: int | None, scope: str | None = None) -> Iterator[None]:
+    """Tie journal entries to the workflow ledger run/step (and approval scope) that caused them."""
     token = _CORRELATION.set(f"{workflow_id or 'no-workflow'}:{step_index if step_index is not None else '-'}")
+    scope_token = _SCOPE.set(scope or "")
     try:
         yield
     finally:
         _CORRELATION.reset(token)
+        _SCOPE.reset(scope_token)
 
 
 def journal_path() -> Path:
@@ -785,10 +787,11 @@ class OperationJournal:
             os.fsync(stream.fileno())
         os.chmod(path, 0o600)
 
-    def begin(self, op_id: str, correlation_id: str, c: Classification) -> None:
-        digest = hashlib.sha256(json.dumps(c.arguments, sort_keys=True).encode()).hexdigest()
+    def begin(self, op_id: str, correlation_id: str, c: Any, approval_id: str = "") -> None:
+        digest = hashlib.sha256(json.dumps(c.arguments, sort_keys=True, default=str).encode()).hexdigest()
         self._append({"op_id": op_id, "correlation_id": correlation_id, "state": "started",
-                      "tool_id": c.tool_id, "upstream": c.upstream, "mutation": c.mutation, "args_sha256": digest})
+                      "tool_id": c.tool_id, "upstream": c.upstream, "mutation": c.mutation, "args_sha256": digest,
+                      "approval_id": approval_id})
 
     def finish(self, op_id: str, state: str, detail: str = "") -> None:
         self._append({"op_id": op_id, "state": state, "detail": detail[:200]})
@@ -885,7 +888,22 @@ def run_logical_tool(tool_id: str, arguments: Any, started: float | None = None)
     except (PeekabooValidationError, PeekabooToolNotAllowed) as exc:
         return _result(tool_id, "error", f"invalid request: {exc}", started)
 
-    decision = mac_intelligence.authorize_desktop_action(classification)
+    approved = False
+    if classification.deletion_suspected:
+        # Central deletion gate: one-time owner approval bound to this exact request (never a flag).
+        import desktop_gate
+        descriptor = {"verb": tool_id, "app": str(arguments.get("app") or arguments.get("app_target") or ""),
+                      "target": None, "args_sha256": desktop_gate.stable_args_digest(classification.arguments),
+                      "reasons": ["peekaboo_direct_request_looks_destructive"]}
+        approval = desktop_gate.request_approval(descriptor, scope=current_scope() or os.environ.get(
+            "ORACLE_MEMORY_SCOPE") or os.environ.get("ORACLE_WORKFLOW_SCOPE") or "user:oracle-owner")
+        if not approval["approved"]:
+            return _result(tool_id, "awaiting_approval",
+                           "Deletion or data loss requires the owner's explicit approval of this exact operation.",
+                           started, reason="explicit_approval_required", approval_id=approval["approval_id"],
+                           action_digest=approval.get("action_digest", ""), preview=approval.get("preview", {}))
+        approved = True
+    decision = mac_intelligence.authorize_desktop_action(classification, deletion_approved=approved)
     if not decision.get("allowed"):  # policy denial happens BEFORE any process is started or contacted
         return _result(tool_id, "blocked", "Blocked by Oracle's local policy: " + str(decision.get("reason")), started,
                        reason=str(decision.get("reason")))

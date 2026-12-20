@@ -26,7 +26,14 @@ RUN_STATUSES = frozenset({"running", "completed", "partial", "failed", "cancelle
 _STEP_STATUSES = frozenset({
     "running", "success", "active", "completed", "failed", "error",
     "blocked_by_executor", "awaiting_approval", "skipped", "unknown",
+    "uncertain", "unverified", "blocked", "timeout",
+    "reconciled_applied", "reconciled_not_applied", "reconciled_abandoned",
 })
+RECONCILIATIONS = {
+    "verified_applied": "reconciled_applied",
+    "verified_not_applied": "reconciled_not_applied",
+    "abandoned": "reconciled_abandoned",
+}
 _ID_PATTERN = re.compile(r"^[a-f0-9]{32}$")
 
 
@@ -108,7 +115,7 @@ def begin_step(
         not isinstance(tool_id, str)
         or len(tool_id) > MAX_TOOL_ID_LENGTH
         or not re.fullmatch(
-            r"(?:local|web)\.[a-z][a-z0-9_]*|feature:[1-9][0-9]*",
+            r"(?:local|web|screen|desktop)\.[a-z][a-z0-9_]*|feature:[1-9][0-9]*",
             tool_id.strip(),
         )
     ):
@@ -186,6 +193,26 @@ def complete_step(
             (now, workflow_id, scope),
         )
         conn.commit()
+    finally:
+        conn.close()
+
+
+def reconcile_step(scope: str, workflow_id: str, step_index: int, resolution: str) -> bool:
+    """Owner reconciliation of an ``uncertain`` step. Records the verified truth; never re-executes."""
+    scope = _scope(scope)
+    workflow_id = _workflow_id(workflow_id)
+    if resolution not in RECONCILIATIONS:
+        raise WorkflowLedgerError("resolution must be verified_applied, verified_not_applied or abandoned")
+    init_database()
+    conn = get_conn()
+    try:
+        cur = conn.execute(
+            """UPDATE oracle_workflow_steps SET status = ?, updated_at = ?
+               WHERE workflow_id = ? AND scope = ? AND step_index = ? AND status = 'uncertain'""",
+            (RECONCILIATIONS[resolution], _now(), workflow_id, scope, step_index),
+        )
+        conn.commit()
+        return cur.rowcount == 1
     finally:
         conn.close()
 

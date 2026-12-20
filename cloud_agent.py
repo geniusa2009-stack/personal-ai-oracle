@@ -32,6 +32,9 @@ REMOTE_TOOLS = {
     "screen.click",
     "screen.type_text",
     "screen.scroll",
+    "desktop.status",
+    "desktop.observe",
+    "desktop.act",
     "web.search",
     "web.navigate",
     "web.extract",
@@ -113,7 +116,7 @@ def _execute(job: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, dict):
         return {"name": tool_id, "status": "error", "result": "Invalid remote tool payload."}
 
-    if tool_id.startswith("local."):
+    if tool_id.startswith(("local.", "screen.", "desktop.")):
         import mac_intelligence
         decision = mac_intelligence.authorize_remote_action(tool_id, payload)
         if not decision.get("allowed"):
@@ -123,6 +126,7 @@ def _execute(job: dict[str, Any]) -> dict[str, Any]:
                 "result": "Mac-local policy blocked this remote action: " + str(decision.get("reason", "not_allowed")),
             }
         import local_tools
+        # desktop.* additionally passes the local deletion gate and provider policy inside desktop_router.
         return local_tools.execute(tool_id, payload)
 
     import web_browser
@@ -247,6 +251,10 @@ def _flush_outbox(session: requests.Session, base_url: str) -> None:
         if not isinstance(result, dict):
             continue
         status = result.get("status", "error")
+        if status == "awaiting_approval":
+            status = "blocked"   # approval is decided on the Mac; the job is re-dispatched afterwards
+        elif status == "unverified":
+            status = "success"
         if status not in {"success", "error", "blocked", "uncertain"}:
             status = "error"
         try:

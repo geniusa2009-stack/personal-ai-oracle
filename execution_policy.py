@@ -25,6 +25,7 @@ READ_ONLY_TOOLS = frozenset({
 APPROVAL_TOOLS = frozenset({
     "local.write_file", "local.move_path", "local.delete_path",
     "local.run_command", "local.open_app",
+    "desktop.destructive",   # centralized desktop deletion gate (desktop_gate.py)
 })
 MAX_APPROVALS = 100
 DEFAULT_TTL_SECONDS = 15 * 60
@@ -118,6 +119,9 @@ def _preview(tool_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         }
     if tool_id == "local.open_app":
         return {"operation": "open_app", "application": _redact(payload.get("application", ""))}
+    if tool_id == "desktop.destructive":
+        # The descriptor is already redaction-safe (structural identity, argument digest, reason codes).
+        return {"operation": "desktop_destructive", **_redact(payload)}
     return {"operation": "unknown"}
 
 
@@ -146,7 +150,7 @@ def authorize_action(tool_id: str, tool_input: str | dict[str, Any], *, scope: s
         return {"allowed": True, "reason": "not_a_local_mutation"}
 
     payload = _payload(tool_input)
-    requires_delete_approval = tool_id == "local.delete_path"
+    requires_delete_approval = tool_id in {"local.delete_path", "desktop.destructive"}
     if tool_id == "local.run_command":
         try:
             import command_safety
