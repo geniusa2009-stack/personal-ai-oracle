@@ -30,6 +30,7 @@ ALLOWED_REMOTE_TOOLS = {
     "local.read_file",
     "local.find_files",
     "local.write_file",
+    "local.move_path",
     "local.run_command",
     "local.open_app",
     "local.get_system_info",
