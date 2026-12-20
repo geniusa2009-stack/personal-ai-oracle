@@ -118,6 +118,11 @@ TOOL_DEFINITIONS = [
         "description": "عرض مساحات العمل الموثوقة والأدوات المسموح بتشغيلها تلقائيًا.",
         "input_schema": {},
     },
+    { "tool_id": "screen.inspect", "name": "Inspect Mac screen", "description": "Capture the current screen and return on-device Apple Vision OCR with coordinates.", "input_schema": {"max_text_blocks": "integer?"} },
+    { "tool_id": "screen.status", "name": "Mac visual permissions status", "description": "Check Screen Recording and Accessibility permission status.", "input_schema": {} },
+    { "tool_id": "screen.click", "name": "Click Mac screen", "description": "Click screen coordinates using macOS accessibility input events.", "input_schema": {"x": "integer", "y": "integer", "button": "string?", "click_count": "integer?"} },
+    { "tool_id": "screen.type_text", "name": "Type on Mac screen", "description": "Type text into the focused UI element.", "input_schema": {"text": "string"} },
+    { "tool_id": "screen.scroll", "name": "Scroll Mac screen", "description": "Scroll at screen coordinates.", "input_schema": {"x": "integer", "y": "integer", "delta_y": "integer?", "delta_x": "integer?"} },
 ]
 
 
@@ -382,6 +387,21 @@ def _execute(tool_id: str, tool_input: str | dict) -> dict[str, Any]:
             result["exit_code"] = completed.returncode
             return result
 
+        if tool_id == "screen.inspect":
+            import mac_visual
+            return _success(tool_id, json.dumps(mac_visual.inspect_screen(max_text_blocks=data.get("max_text_blocks", 100)), ensure_ascii=False, indent=2), started)
+        if tool_id == "screen.status":
+            import mac_visual
+            return _success(tool_id, json.dumps(mac_visual.status(), ensure_ascii=False, indent=2), started)
+        if tool_id == "screen.click":
+            import mac_visual
+            return _success(tool_id, json.dumps(mac_visual.click(data.get("x"), data.get("y"), button=data.get("button", "left"), click_count=data.get("click_count", 1)), ensure_ascii=False), started)
+        if tool_id == "screen.type_text":
+            import mac_visual
+            return _success(tool_id, json.dumps(mac_visual.type_text(data.get("text")), ensure_ascii=False), started)
+        if tool_id == "screen.scroll":
+            import mac_visual
+            return _success(tool_id, json.dumps(mac_visual.scroll(data.get("x"), data.get("y"), delta_y=data.get("delta_y", -3), delta_x=data.get("delta_x", 0)), ensure_ascii=False), started)
         raise ValueError(f"unknown local tool: {tool_id}")
 
     except subprocess.TimeoutExpired:
