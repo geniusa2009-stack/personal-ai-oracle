@@ -476,17 +476,22 @@ async def complete_job(
     init_db()
     with _db_connection() as connection:
         row = connection.execute(
-            """SELECT lease_token_hash FROM jobs
-               WHERE job_id=? AND device_id=? AND status IN ('leased','uncertain')""",
+            """SELECT lease_token_hash,status,result_json FROM jobs
+               WHERE job_id=? AND device_id=?
+                 AND status IN ('leased','uncertain','success','error','blocked')""",
             (job_id, device["device_id"]),
         ).fetchone()
         if row is None or not secrets.compare_digest(
             row["lease_token_hash"] or "", _hash_token(lease_token)
         ):
             raise HTTPException(status_code=409, detail="Job lease is no longer valid")
+        if row["result_json"] is not None:
+            if row["status"] == status and secrets.compare_digest(row["result_json"], result_json):
+                return {"status": "already_recorded"}
+            raise HTTPException(status_code=409, detail="A different result is already recorded")
         connection.execute(
-            """UPDATE jobs SET status=?,result_json=?,updated_at=?,lease_token_hash=NULL,
-               lease_expires=NULL WHERE job_id=? AND device_id=?""",
+            """UPDATE jobs SET status=?,result_json=?,updated_at=?,lease_expires=NULL
+               WHERE job_id=? AND device_id=?""",
             (status, result_json, now, job_id, device["device_id"]),
         )
     return {"status": "recorded"}
