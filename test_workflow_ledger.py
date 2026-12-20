@@ -93,3 +93,20 @@ def test_workflow_ledger_records_interrupted_step_as_running(monkeypatch, tmp_pa
     assert len(steps) == 1
     assert steps[0]["status"] == "running"
     assert workflow_ledger.list_runs("owner:one")[0]["status"] == "running"
+
+
+def test_workflow_ledger_resumes_exact_approval_paused_step(monkeypatch, tmp_path):
+    _use_test_database(monkeypatch, tmp_path)
+    workflow_id = workflow_ledger.start_run("owner:one", "task", 3)
+    workflow_ledger.begin_step("owner:one", workflow_id, 0, "local.delete_path", {"path": "/tmp/old"})
+    workflow_ledger.complete_step(
+        "owner:one", workflow_id, 0, {"status": "awaiting_approval"}, duration_ms=5
+    )
+    assert workflow_ledger.finish_run("owner:one", workflow_id, "partial") is True
+    assert workflow_ledger.resume_run("owner:one", workflow_id, 0) is True
+    assert workflow_ledger.list_runs("owner:one")[0]["status"] == "running"
+    assert workflow_ledger.list_steps("owner:one", workflow_id)[0]["status"] == "running"
+    workflow_ledger.complete_step(
+        "owner:one", workflow_id, 0, {"status": "success"}, duration_ms=7
+    )
+    assert workflow_ledger.finish_run("owner:one", workflow_id, "completed") is True
