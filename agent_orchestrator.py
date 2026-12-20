@@ -472,6 +472,7 @@ def _run_core(
     resume_pending_ledger_step = bool(resume_existing_step and pending_step is not None)
     for step_index in range(len(results), allowed_steps):
         skip_ledger_begin = resume_pending_ledger_step
+        resume_pending_ledger_step = False
         if pending_step is not None:
             candidate_tool_id = pending_step.get("tool_id")
             current_tools = {item["tool_id"]: item for item in available_tools()}
