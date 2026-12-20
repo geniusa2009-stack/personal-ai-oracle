@@ -144,6 +144,10 @@ def authorize_workspace_action(tool_id: str, payload: dict[str, Any]) -> dict[st
         # Deletion always requires an exact one-time owner approval.
         if tool_id == "local.delete_path":
             return {"allowed": False, "reason": "explicit_approval_required"}
+        if tool_id == "local.run_command":
+            import command_safety
+            if command_safety.command_may_delete(payload.get("command")):
+                return {"allowed": False, "reason": "explicit_approval_required"}
         if tool_id in {"screen.inspect", "screen.status", "screen.click", "screen.type_text", "screen.scroll"}:
             if not (policy.get("allow_screen_capture", False) or policy.get("owner_full_access", False)):
                 return {"allowed": False, "reason": "screen_access_disabled_in_local_policy"}
