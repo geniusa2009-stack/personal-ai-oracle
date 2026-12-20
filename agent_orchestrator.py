@@ -325,11 +325,11 @@ def _execute_step(
         is_cloud_runtime = os.environ.get("ORACLE_RUNTIME_MODE", "local").strip().lower() == "cloud"
         if tool_id.startswith("local."):
             import execution_policy
-            if is_cloud_runtime and tool_id in execution_policy.APPROVAL_TOOLS:
+            if is_cloud_runtime and tool_id == "local.delete_path":
                 return {
                     "tool_id": tool_id, "name": step["tool"]["name"],
                     "status": "blocked", "input": "",
-                    "result": "Remote mutation is disabled until a paired-Mac approval capability is implemented. Run this action in local Mac mode.",
+                    "result": "Remote deletion remains disabled until a signed one-time owner approval exchange is implemented. Other owner-authorized Mac actions are checked by the Mac-local policy.",
                 }
             policy_scope = (
                 memory_scope or os.environ.get("ORACLE_MEMORY_SCOPE")
