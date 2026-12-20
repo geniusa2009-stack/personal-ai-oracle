@@ -127,9 +127,13 @@ The `trusted_workspaces` entries must point to existing absolute directories aft
 
 Automatic file writing is available only when `local.write_file` is explicitly listed and the destination is inside a trusted workspace. Automatic command execution additionally requires an argv prefix in `auto_run_commands`, a trusted working directory, and the existing built-in executable/subcommand allowlist; commands always use an argv array with `shell=false`. Application launch is limited to exact names in `allowed_applications`. These settings are read locally by the Mac agent; a cloud job cannot expand them.
 
-Move/delete, recursive deletion, unlisted commands and unlisted apps are not granted by the trusted-workspace profile. Remote move/delete are not exposed by the cloud API. The system inspection tools return OS/resource metadata, a bounded process inventory without full command-line arguments, and application names. Screen capture and elevated/admin execution are reported as not integrated; setting their flags does not activate them. macOS privacy prompts and OS protections remain in force.
+When owner_full_access is true, Oracle can read, write, move files, launch applications and run arbitrary argv commands with the permissions of the logged-in Mac account, without trusted-workspace or command-prefix allowlists. Commands still use shell=false. File and folder deletion is not included in this mode and must go through the exact one-time owner approval workflow. Do not enable this mode on a shared or untrusted account.
 
-The policy file is configuration, not a secure sandbox against a compromised Mac account or malicious code already running as that account. Keep trusted workspace roots narrow, and only trust project code that you are willing to execute.
+Mac Visual Intelligence provides screen.inspect, screen.status, screen.click, screen.type_text and screen.scroll. Inspection captures the main display and runs Apple's Vision OCR locally, returning recognized text with screen coordinates. Click, type and scroll use native macOS input events.
+
+Install the optional macOS frameworks with python3 -m pip install -r requirements.txt. Then grant the Oracle agent Screen & System Audio Recording and Accessibility in macOS System Settings > Privacy & Security. These permissions are OS-controlled and are not bypassed by Oracle. Screen inspection currently provides OCR text and coordinates; it does not yet stream raw screenshot pixels into the model's multimodal input.
+
+The policy file is configuration, not an OS sandbox against a compromised Mac account or malicious code already running as that account. owner_full_access permits arbitrary commands as the current user, but it does not silently elevate to root or bypass macOS TCC. Administrative operations that require root authorization remain subject to macOS authorization.
 
 ## Security boundaries
 
