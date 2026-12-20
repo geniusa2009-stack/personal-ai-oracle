@@ -87,9 +87,10 @@ def inspect_screen(*, max_text_blocks: int = 100) -> dict[str, Any]:
     }
 
 
-def _accessibility_trusted(Quartz) -> bool:
+def _accessibility_trusted(_Quartz) -> bool:
     try:
-        return bool(Quartz.AXIsProcessTrusted())
+        import ApplicationServices
+        return bool(ApplicationServices.AXIsProcessTrusted())
     except Exception:
         return False
 
@@ -127,7 +128,7 @@ def click(x: int, y: int, *, button: str = "left", click_count: int = 1) -> dict
 
 
 def type_text(text: str) -> dict[str, Any]:
-    Quartz, _Vision, _NSURL = _apis()
+    Quartz, _Vision, _NSURL, _ApplicationServices = _apis()
     if not _accessibility_trusted(Quartz):
         raise ScreenPermissionError(
             "macOS Accessibility permission is missing. Enable Oracle in "
@@ -146,7 +147,7 @@ def type_text(text: str) -> dict[str, Any]:
 
 
 def scroll(x: int, y: int, *, delta_y: int = -3, delta_x: int = 0) -> dict[str, Any]:
-    Quartz, _Vision, _NSURL = _apis()
+    Quartz, _Vision, _NSURL, _ApplicationServices = _apis()
     if not _accessibility_trusted(Quartz):
         raise ScreenPermissionError(
             "macOS Accessibility permission is missing. Enable Oracle in "
@@ -167,7 +168,7 @@ def scroll(x: int, y: int, *, delta_y: int = -3, delta_x: int = 0) -> dict[str, 
 
 
 def status() -> dict[str, Any]:
-    Quartz, _Vision, _NSURL = _apis()
+    Quartz, _Vision, _NSURL, _ApplicationServices = _apis()
     screen = bool(Quartz.CGPreflightScreenCaptureAccess()) if hasattr(Quartz, "CGPreflightScreenCaptureAccess") else None
     accessibility = _accessibility_trusted(Quartz)
     return {
