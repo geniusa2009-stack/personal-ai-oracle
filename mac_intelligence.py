@@ -15,10 +15,12 @@ READ_ONLY_TOOLS = frozenset({
     "local.list_directory", "local.read_file", "local.find_files",
     "local.get_system_info", "local.list_processes", "local.list_applications",
     "local.get_mac_intelligence_status",
+    "screen.inspect", "screen.status",
     "web.search", "web.navigate", "web.extract", "web.links", "web.open_browser",
 })
 REMOTE_MUTATION_TOOLS = frozenset({
     "local.write_file", "local.run_command", "local.open_app",
+    "screen.click", "screen.type_text", "screen.scroll",
 })
 ALLOWED_POLICY_KEYS = frozenset({
     "version", "trusted_workspaces", "auto_allow_tools",
@@ -138,6 +140,11 @@ def authorize_workspace_action(tool_id: str, payload: dict[str, Any]) -> dict[st
         # automation; they continue through the exact one-time approval gate.
         if tool_id in {"local.move_path", "local.delete_path"}:
             return {"allowed": False, "reason": "explicit_approval_required"}
+        if tool_id in {"screen.inspect", "screen.status", "screen.click", "screen.type_text", "screen.scroll"}:
+            if not policy.get("allow_screen_capture", False):
+                return {"allowed": False, "reason": "screen_access_disabled_in_local_policy"}
+            return {"allowed": True, "reason": "owner_enabled_screen_control"}
+
         auto_tools = set(policy["auto_allow_tools"])
         if tool_id not in auto_tools:
             return {"allowed": False, "reason": "manual_approval_required"}
@@ -196,7 +203,7 @@ def get_status() -> dict[str, Any]:
             "auto_allow_tools": list(policy["auto_allow_tools"]),
             "auto_run_commands": policy["auto_run_commands"],
             "allowed_applications": list(policy["allowed_applications"]),
-            "screen_capture": "opted_in_but_not_integrated" if policy["allow_screen_capture"] else "disabled",
+            "screen_capture": "enabled_by_owner_policy" if policy["allow_screen_capture"] else "disabled",
             "admin_operations": "policy_flag_only_not_implemented" if policy["allow_admin_operations"] else "disabled",
         }
     except PolicyConfigurationError:
