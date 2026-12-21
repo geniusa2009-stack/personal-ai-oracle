@@ -426,6 +426,7 @@ def init_database():
         """
     )
     _migrate_unified_platform(conn)
+    _migrate_whatsapp_hardening(conn)
     conn.commit()
     conn.close()
 
@@ -453,18 +454,45 @@ def _migrate_unified_platform(conn) -> None:
         conn.execute("UPDATE memories SET updated_at = created_at WHERE updated_at = ''")
 
 
+_WA_HARDENING_COLUMNS = {
+    "oracle_wa_outbound": (("conversation_id", "TEXT NOT NULL DEFAULT ''"), ("source_event_id", "TEXT NOT NULL DEFAULT ''"),
+                           ("channel", "TEXT NOT NULL DEFAULT 'whatsapp'")),
+    "oracle_channel_events": (("attempts", "INTEGER NOT NULL DEFAULT 0"), ("last_error", "TEXT NOT NULL DEFAULT ''"),
+                              ("lease_expires", "REAL NOT NULL DEFAULT 0"), ("not_before", "REAL NOT NULL DEFAULT 0"),
+                              ("updated_at", "REAL NOT NULL DEFAULT 0"), ("inbound_message_id", "INTEGER NOT NULL DEFAULT 0")),
+    "whatsapp_chats": (("conversation_id", "TEXT NOT NULL DEFAULT ''"), ("source_event_id", "TEXT NOT NULL DEFAULT ''")),
+}
+
+
+def _migrate_whatsapp_hardening(conn) -> None:
+    """Additive, idempotent. Legacy rows keep '' for the new identity columns (= unknown account, fail closed)."""
+    for table, cols in _WA_HARDENING_COLUMNS.items():
+        existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        for name, ddl in cols:
+            if name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_outbound_source_event ON oracle_wa_outbound(source_event_id) "
+                 "WHERE source_event_id <> ''")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_chats_source_event ON whatsapp_chats(source_event_id) "
+                 "WHERE source_event_id <> ''")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_chats_conversation ON whatsapp_chats(conversation_id, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_channel_events_state ON oracle_channel_events(processing_state, lease_expires)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_outbound_external ON oracle_wa_outbound(transport, account, external_id)")
+
+
 # --------------------------------------------------------------------------
 # whatsapp_chats — ذاكرة المحادثات
 # --------------------------------------------------------------------------
-def save_chat(sender: str, incoming_message: str, smart_reply: str) -> int:
-    """يحفظ تبادلاً واحداً (رسالة + رد) لبناء ذاكرة المحادثة."""
+def save_chat(sender: str, incoming_message: str, smart_reply: str, conversation_id: str = "",
+              source_event_id: str = "") -> int:
+    """Save one exchange. With ``source_event_id`` the write is idempotent (a retried event cannot duplicate history)."""
     init_database()
     conn = get_conn()
     cur = conn.execute(
-        "INSERT INTO whatsapp_chats(sender, incoming_message, smart_reply, timestamp) "
-        "VALUES(?,?,?,?)",
+        "INSERT OR IGNORE INTO whatsapp_chats(sender, incoming_message, smart_reply, timestamp, conversation_id, source_event_id) "
+        "VALUES(?,?,?,?,?,?)",
         (sender, incoming_message, smart_reply,
-         datetime.now().isoformat(timespec="seconds")),
+         datetime.now().isoformat(timespec="seconds"), conversation_id, source_event_id),
     )
     conn.commit()
     rid = cur.lastrowid
@@ -472,13 +500,16 @@ def save_chat(sender: str, incoming_message: str, smart_reply: str) -> int:
     return rid
 
 
-def get_chat_history(sender: str, limit: int = 6) -> list:
-    """يُرجع آخر تبادلات هذا المرسِل مرتّبة زمنياً (الأقدم أولاً) للاستخدام كذاكرة."""
+def get_chat_history(sender: str, limit: int = 6, conversation_id: str = "") -> list:
+    """Recent exchanges, oldest first. With ``conversation_id`` only that transport+account conversation is returned
+    (legacy rows with no conversation identity are excluded); without it, the legacy sender-only lookup is kept."""
     conn = get_conn()
-    rows = conn.execute(
-        "SELECT * FROM whatsapp_chats WHERE sender = ? ORDER BY id DESC LIMIT ?",
-        (sender, limit),
-    ).fetchall()
+    if conversation_id:
+        rows = conn.execute("SELECT * FROM whatsapp_chats WHERE conversation_id = ? ORDER BY id DESC LIMIT ?",
+                            (conversation_id, limit)).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM whatsapp_chats WHERE sender = ? ORDER BY id DESC LIMIT ?",
+                            (sender, limit)).fetchall()
     conn.close()
     return [dict(r) for r in reversed(rows)]
 
@@ -1223,6 +1254,8 @@ SENSITIVE_TABLES = [
     "feature_log", "memories", "knowledge_relations", "knowledge_entities",
     "oracle_workflow_steps", "oracle_workflow_runs", "oracle_execution_approvals",
     "oracle_workflow_checkpoints", "oracle_model_events", "wa_processed_messages",
+    "oracle_channel_events", "oracle_channel_conversations", "oracle_wa_outbound", "oracle_channel_audit",
+    "oracle_voice_samples", "oracle_voice_profiles", "oracle_media",
 ]
 
 

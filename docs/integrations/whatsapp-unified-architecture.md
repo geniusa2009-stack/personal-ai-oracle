@@ -65,3 +65,16 @@ they are alternatives, not additive. The owner should pick one.
 Durable tasks are not used for inbound WhatsApp processing (processing is synchronous in the webhook); no OCR/transcription/malware
 scan; no outbound media; no memory expiry; no HTTP/UI for conversation access, voice profiles or unknown-send resolution; per-profile
 audience adaptation is limited to content type.
+
+## Hardening (account isolation and event lifecycle)
+* **Account binding.** A draft stores transport, account, conversation id, recipient, source event id, body digest, expiry. The account always
+  comes from the originating event; `get_transport(name, account)` is an exact lookup with no fallback. Approval compares any caller-supplied
+  account/transport with the stored ones (`account_mismatch`) and recomputes the digest, which covers the account. A payload that names no account
+  yields an inert draft (`account_unknown`) the owner must bind explicitly (`adopt_legacy_draft`).
+* **Authorization = (transport, account, recipient)** via `oracle_channel_conversations`; the global `wa_messages`/`contacts` tables and
+  `default`/unknown accounts authorize nothing. Chat history for prompts is read by conversation id (legacy sender-only rows are excluded).
+* **One idempotency path.** `oracle_channel_events.idempotency_key = kind:transport:account:external_id[:state]` (UNIQUE) is the only live claim.
+  `wa_processed_messages` is read-only history, consulted for `meta_cloud` messages only (Meta ids are globally unique), and no longer written.
+* **Lifecycle.** `claimed → processing → processed | retryable → claimed | failed | dead_letter` in one `BEGIN IMMEDIATE` claim that also stores the
+  inbound text. Expired leases and elapsed backoffs are reclaimable; attempts are bounded (default 3) then dead-lettered. Draft creation
+  and history writes are keyed by the source event, so a retry cannot create a second reply or send twice.

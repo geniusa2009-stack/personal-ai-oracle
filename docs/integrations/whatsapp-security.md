@@ -15,6 +15,10 @@
 | SQL injection | All new queries parameterized | Reviewed |
 | Rate limits | Local limiter per transport | Implemented; Meta's own limits are not modelled beyond 429 |
 
+| Cross-account authorization | Recipient check was global (any account, legacy history) | **Fixed + tested** (exact transport+account+recipient; mutation-checked) |
+| Composite idempotency | `wa_processed_messages` keyed on message id only | **Fixed** (composite key; legacy table read-only) |
+| Panic wipe | New WhatsApp tables were not in the wipe list | **Fixed** |
+
 Remaining risks: SQLite DB, WAL and media are not encrypted at rest (rely on disk encryption); `wa_messages` still stores plain text;
 no retention/expiry job for events or memory; the bridge contract is unverified; legacy drafts (no binding row) are bound to the stored
 row at approval time, so tampering before first approval cannot be detected for them; the Meta platform terms, consent and

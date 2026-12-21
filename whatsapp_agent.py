@@ -196,9 +196,10 @@ def extract_messages(payload: dict) -> list:
     return out
 
 
-def _auto_send_allowed(wa_id: str) -> bool:
+def _auto_send_allowed(transport: str, account: str, wa_id: str) -> bool:
+    """Allowlist entries are exact ``transport:account:sender``; a bare sender id grants nothing."""
     allow = {x.strip() for x in os.environ.get("WA_AUTO_SEND_ALLOWLIST", "").split(",") if x.strip()}
-    return wa_id in allow
+    return f"{transport}:{account}:{wa_id}" in allow and account not in channel_layer.UNKNOWN_ACCOUNTS
 
 
 def handle_incoming(payload: dict) -> list:
@@ -212,72 +213,91 @@ def handle_bridge_event(payload: dict, account: str = "default") -> list:
 
 
 def process_events(events: list) -> list:
-    """Process each inbound event once: normalize, persist idempotently, draft a reply (draft-first).
+    """Process each inbound event exactly once through claim -> process -> processed/retryable/dead_letter.
 
-    Automatic sending only happens when WA_AUTO_REPLY=send AND the sender is in WA_AUTO_SEND_ALLOWLIST;
-    otherwise the reply is stored as a draft for the owner to approve.
+    Replies are drafts bound to the originating transport+account+conversation+event. Automatic sending needs
+    WA_AUTO_REPLY=send AND an exact ``transport:account:sender`` allowlist entry; otherwise the draft waits for the owner.
     """
     db.init_db()
     database.init_database()
-    mode = os.environ.get("WA_AUTO_REPLY", "draft").lower()
     actions = []
     for ev in events:
         if ev.kind == "status":
-            r = channel_layer.ingest(ev)
+            r = channel_layer.claim_event(ev)
             actions.append({"status_event": ev.delivery_state, "duplicate": r["duplicate"]})
             continue
-        wa_id, text = ev.peer_id, ev.text
-        if not wa_id:
+        if not ev.peer_id:
             continue
-        if ev.external_id and not db.claim_wa_message(ev.external_id, wa_id):
-            actions.append({"wa_id": wa_id, "mode": mode, "status": "duplicate"})
+        claim = channel_layer.claim_event(ev, display_name=ev.metadata.get("profile_name", ""))
+        if not claim["claimed"]:
+            actions.append({"wa_id": ev.peer_id, "mode": os.environ.get("WA_AUTO_REPLY", "draft").lower(), "status": "duplicate"})
             continue
-        res = channel_layer.ingest(ev, display_name=ev.metadata.get("profile_name", ""))
-        if res["duplicate"]:
-            actions.append({"wa_id": wa_id, "mode": mode, "status": "duplicate"})
-            continue
+        ev = ev if claim["event_id"] == ev.event_id else channel_layer.ChannelEvent(**{**ev.__dict__, "event_id": claim["event_id"]})
+        actions.append(_process_claimed(ev, claim))
+    return actions
+
+
+def retry_pending_events(limit: int = 20) -> list:
+    """Worker entry point: reprocess retryable events and events whose claim lease expired (crash recovery)."""
+    out = []
+    for row in channel_layer.reclaimable_events(limit):
+        ev = channel_layer.event_from_row(row)
+        claim = channel_layer.claim_event(ev)
+        if claim["claimed"]:
+            out.append(_process_claimed(ev, claim))
+    return out
+
+
+def _process_claimed(ev, claim: dict) -> dict:
+    wa_id, text, cid, eid = ev.peer_id, ev.text, ev.conversation_id, claim["event_id"]
+    mode = os.environ.get("WA_AUTO_REPLY", "draft").lower()
+    try:
+        channel_layer.set_event_state(eid, "processing")
         contact = db.upsert_contact(wa_id, ev.metadata.get("profile_name") or None)
         if ev.message_type != "text" or not text:
-            # Media and other types are recorded (metadata only) but never auto-processed or answered.
-            db.log_wa_message(wa_id, "in", f"[{ev.message_type}]" + (f" {text}" if text else ""), "received")
-            channel_layer.mark_event(ev.event_id, "recorded_no_reply")
-            actions.append({"wa_id": wa_id, "status": "recorded", "type": ev.message_type})
-            continue
-        db.log_wa_message(wa_id, "in", text, "received")
-        if not channel_layer.agent_may_access(ev.conversation_id):
-            channel_layer.mark_event(ev.event_id, "agent_access_denied")
-            actions.append({"wa_id": wa_id, "status": "agent_access_denied"})
-            continue
-        # قمع المبيعات: لو الرسالة فيها نية شراء، استخدم رد البيع التلقائي
-        reply = None
-        try:
-            import income_hunter
-            if income_hunter.is_buyer_intent(text):
-                reply = income_hunter.sales_funnel_reply(text)
-        except Exception:
-            reply = None
-        if not reply:
-            history = database.get_chat_history(wa_id, limit=6)
-            token = _CONVERSATION.set(ev.conversation_id)
-            try:
-                reply = generate_reply(text, contact, history=history)
-            finally:
-                _CONVERSATION.reset(token)
-        database.save_chat(wa_id, text, reply)
-        if not reply:
-            channel_layer.mark_event(ev.event_id, "no_reply_generated")
-            actions.append({"wa_id": wa_id, "mode": mode, "status": "no_reply"})
-            continue
-        draft = channel_layer.create_draft(wa_id, reply, transport=ev.transport, created_by="whatsapp_agent")
-        if mode == "send" and _auto_send_allowed(wa_id):
-            res_send = channel_layer.approve_and_send(draft["draft_id"], approved_by="policy:auto_send")
-            actions.append({"wa_id": wa_id, "mode": "send", "status": res_send.get("state", "failed")})
+            channel_layer.set_event_state(eid, "processed", error="recorded_no_reply")   # media: recorded, never answered
+            return {"wa_id": wa_id, "status": "recorded", "type": ev.message_type}
+        if not channel_layer.agent_may_access(cid):
+            channel_layer.set_event_state(eid, "processed", error="agent_access_denied")
+            return {"wa_id": wa_id, "status": "agent_access_denied"}
+        existing = channel_layer.draft_for_event(eid)       # a retry must not generate or create a second reply
+        if existing:
+            draft, reply = existing, "(existing)"
         else:
-            if mode == "send":
-                channel_layer.audit("system", "auto_send_downgraded", ev.conversation_id, reason="not_in_allowlist")
-            actions.append({"wa_id": wa_id, "mode": "draft", "status": "draft"})
-        channel_layer.mark_event(ev.event_id, "processed")
-    return actions
+            reply = None
+            try:
+                import income_hunter
+                if income_hunter.is_buyer_intent(text):
+                    reply = income_hunter.sales_funnel_reply(text)
+            except Exception:
+                reply = None
+            if not reply:
+                history = database.get_chat_history(wa_id, limit=6, conversation_id=cid)
+                token = _CONVERSATION.set(cid)
+                try:
+                    reply = generate_reply(text, contact, history=history)
+                finally:
+                    _CONVERSATION.reset(token)
+            database.save_chat(wa_id, text, reply, conversation_id=cid, source_event_id=eid)
+            if not reply:
+                channel_layer.set_event_state(eid, "processed", error="no_reply_generated")
+                return {"wa_id": wa_id, "mode": mode, "status": "no_reply"}
+            draft = channel_layer.create_draft(wa_id, reply, transport=ev.transport, account=ev.account, created_by="whatsapp_agent",
+                                               conversation_id=cid, source_event_id=eid)
+        result = {"wa_id": wa_id, "mode": "draft", "status": "draft"}
+        if mode == "send" and _auto_send_allowed(ev.transport, ev.account, wa_id):
+            if draft.get("status", "draft") == "draft":
+                sent = channel_layer.approve_and_send(draft["draft_id"], approved_by="policy:auto_send",
+                                                      account=ev.account, transport=ev.transport)
+                result = {"wa_id": wa_id, "mode": "send", "status": sent.get("state", "failed")}
+        elif mode == "send":
+            channel_layer.audit("system", "auto_send_downgraded", cid, reason="not_in_allowlist")
+        channel_layer.set_event_state(eid, "processed")
+        return result
+    except Exception as exc:                                  # record, never crash the webhook; recovery is explicit
+        retryable = not isinstance(exc, (ValueError, channel_layer.ChannelError))
+        state = channel_layer.fail_event(eid, f"{type(exc).__name__}: {exc}", retryable=retryable)
+        return {"wa_id": wa_id, "status": "retry_pending" if state == "retryable" else state}
 
 
 # --------------------------------------------------------------------------
@@ -321,7 +341,8 @@ def create_app():
             return jsonify({"received": False, "error": "invalid JSON payload"}), 400
 
         actions = handle_incoming(payload)
-        return jsonify({"received": True, "actions": actions}), 200
+        code = 503 if any(a.get("status") == "retry_pending" for a in actions) else 200   # 503 => Meta redelivers
+        return jsonify({"received": True, "actions": actions}), code
 
     @flask_app.post("/bridge/webhook")
     def bridge_receive():
@@ -333,7 +354,9 @@ def create_app():
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
             return jsonify({"received": False, "error": "invalid JSON payload"}), 400
-        return jsonify({"received": True, "actions": handle_bridge_event(payload, bridge.account)}), 200
+        actions = handle_bridge_event(payload, bridge.account)
+        code = 503 if any(a.get("status") == "retry_pending" for a in actions) else 200
+        return jsonify({"received": True, "actions": actions}), code
 
     return flask_app
 
