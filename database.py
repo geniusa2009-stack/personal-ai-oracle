@@ -370,6 +370,59 @@ def init_database():
             created_at REAL NOT NULL, updated_at REAL NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_oracle_tasks_scope_status ON oracle_tasks(scope, status, not_before);
+
+        -- WhatsApp ecosystem (additive; message text stays in wa_messages, never duplicated here)
+        CREATE TABLE IF NOT EXISTS oracle_channel_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE,
+            idempotency_key TEXT NOT NULL UNIQUE, transport TEXT NOT NULL, account TEXT NOT NULL,
+            external_id TEXT NOT NULL, kind TEXT NOT NULL, conversation_id TEXT NOT NULL,
+            sender_id TEXT NOT NULL DEFAULT '', recipient_id TEXT NOT NULL DEFAULT '',
+            group_id TEXT NOT NULL DEFAULT '', message_type TEXT NOT NULL DEFAULT 'text',
+            delivery_state TEXT NOT NULL DEFAULT '', reply_to TEXT NOT NULL DEFAULT '',
+            media_json TEXT NOT NULL DEFAULT '[]', metadata_json TEXT NOT NULL DEFAULT '{}',
+            processing_state TEXT NOT NULL DEFAULT 'received', provenance TEXT NOT NULL DEFAULT '',
+            event_ts REAL NOT NULL DEFAULT 0, created_at REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_channel_events_conv ON oracle_channel_events(conversation_id, id);
+
+        CREATE TABLE IF NOT EXISTS oracle_channel_conversations (
+            conversation_id TEXT PRIMARY KEY, transport TEXT NOT NULL, account TEXT NOT NULL,
+            peer_id TEXT NOT NULL, kind TEXT NOT NULL, display_name TEXT NOT NULL DEFAULT '',
+            agent_access INTEGER NOT NULL DEFAULT 0, policy_json TEXT NOT NULL DEFAULT '{}',
+            updated_at REAL NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS oracle_wa_outbound (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, wa_message_id INTEGER NOT NULL UNIQUE,
+            transport TEXT NOT NULL, account TEXT NOT NULL, recipient TEXT NOT NULL,
+            payload_digest TEXT NOT NULL, status TEXT NOT NULL, created_by TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL, expires_at REAL NOT NULL, approved_by TEXT NOT NULL DEFAULT '',
+            approved_at REAL NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+            external_id TEXT NOT NULL DEFAULT '', error_class TEXT NOT NULL DEFAULT '',
+            delivery_state TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS oracle_channel_audit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, actor TEXT NOT NULL,
+            action TEXT NOT NULL, conversation_id TEXT NOT NULL DEFAULT '', detail_json TEXT NOT NULL DEFAULT '{}'
+        );
+
+        CREATE TABLE IF NOT EXISTS oracle_voice_samples (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, content_type TEXT NOT NULL,
+            text TEXT NOT NULL, text_digest TEXT NOT NULL UNIQUE, provenance_json TEXT NOT NULL DEFAULT '{}',
+            created_at REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS oracle_voice_profiles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, content_type TEXT NOT NULL, version INTEGER NOT NULL,
+            metrics_json TEXT NOT NULL, sample_ids_json TEXT NOT NULL, created_at REAL NOT NULL,
+            UNIQUE(content_type, version)
+        );
+
+        CREATE TABLE IF NOT EXISTS oracle_media (
+            media_id TEXT PRIMARY KEY, event_id TEXT NOT NULL DEFAULT '', conversation_id TEXT NOT NULL,
+            mime TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, stored_name TEXT NOT NULL,
+            state TEXT NOT NULL, created_at REAL NOT NULL, expires_at REAL NOT NULL
+        );
         """
     )
     _migrate_unified_platform(conn)

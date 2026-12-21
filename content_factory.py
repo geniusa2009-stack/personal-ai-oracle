@@ -10,6 +10,7 @@ content_factory.py — مصنع المحتوى الذكي (Content Factory)
 import db
 import database
 import ai_core
+import voice_engine
 
 CONTENT_TYPES = {
     "منشور فيسبوك": "منشور فيسبوك جذّاب يوقف السكرول، بمقدمة قوية ونهاية فيها سؤال أو دعوة للتفاعل.",
@@ -21,15 +22,10 @@ CONTENT_TYPES = {
 }
 
 
-def learn_style(max_samples: int = 6) -> str:
-    """يجمع عيّنات من كتابة المستخدم الحقيقية من اليوميات لتقليد أسلوبه."""
+def learn_style(max_samples: int = 6, content_type: str = "social_post") -> str:
+    """Style context from the shared Personal Voice Engine (owner-authorized samples only)."""
     try:
-        conn = db.get_conn()
-        rows = conn.execute(
-            "SELECT text FROM entries ORDER BY id DESC LIMIT ?", (max_samples,)
-        ).fetchall()
-        conn.close()
-        return "\n---\n".join(r["text"] for r in rows if r["text"])
+        return voice_engine.style_context(content_type)
     except Exception:
         return ""
 
@@ -42,7 +38,7 @@ def _build_messages(content_type: str, topic: str, style_samples: str):
         "من غير تصنّع ومن غير ما تبان إنها مكتوبة بالذكاء الاصطناعي."
     )
     user = (
-        (f"عيّنات من أسلوب صاحب الحساب الحقيقي:\n{style_samples}\n\n" if style_samples else "")
+        (f"{style_samples}\n\n" if style_samples else "")
         + f"المطلوب: {spec}\n"
         + f"الموضوع/الفكرة: {topic}\n\n"
         + "اكتب المحتوى النهائي جاهز للنشر بالعامية المصرية وبأسلوبه هو."
