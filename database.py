@@ -456,10 +456,13 @@ def _migrate_unified_platform(conn) -> None:
 
 _WA_HARDENING_COLUMNS = {
     "oracle_wa_outbound": (("conversation_id", "TEXT NOT NULL DEFAULT ''"), ("source_event_id", "TEXT NOT NULL DEFAULT ''"),
-                           ("channel", "TEXT NOT NULL DEFAULT 'whatsapp'")),
+                           ("channel", "TEXT NOT NULL DEFAULT 'whatsapp'"), ("attempt_token", "TEXT NOT NULL DEFAULT ''"),
+                           ("sending_started_at", "REAL NOT NULL DEFAULT 0"), ("resolution", "TEXT NOT NULL DEFAULT ''"),
+                           ("resolved_at", "REAL NOT NULL DEFAULT 0")),
     "oracle_channel_events": (("attempts", "INTEGER NOT NULL DEFAULT 0"), ("last_error", "TEXT NOT NULL DEFAULT ''"),
                               ("lease_expires", "REAL NOT NULL DEFAULT 0"), ("not_before", "REAL NOT NULL DEFAULT 0"),
-                              ("updated_at", "REAL NOT NULL DEFAULT 0"), ("inbound_message_id", "INTEGER NOT NULL DEFAULT 0")),
+                              ("updated_at", "REAL NOT NULL DEFAULT 0"), ("inbound_message_id", "INTEGER NOT NULL DEFAULT 0"),
+                              ("claim_token", "TEXT NOT NULL DEFAULT ''")),
     "whatsapp_chats": (("conversation_id", "TEXT NOT NULL DEFAULT ''"), ("source_event_id", "TEXT NOT NULL DEFAULT ''")),
 }
 
@@ -471,6 +474,11 @@ def _migrate_whatsapp_hardening(conn) -> None:
         for name, ddl in cols:
             if name not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+    # PR #29 named the uncertain outbound state 'send_unknown'; it is now 'needs_owner_resolution' (same meaning, owner resolves).
+    conn.execute("UPDATE oracle_wa_outbound SET status='needs_owner_resolution' WHERE status='send_unknown'")
+    conn.execute("CREATE TABLE IF NOT EXISTS oracle_worker_leases (name TEXT PRIMARY KEY, owner TEXT NOT NULL, "
+                 "lease_expires REAL NOT NULL, heartbeat REAL NOT NULL, stats_json TEXT NOT NULL DEFAULT '{}')")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_outbound_status ON oracle_wa_outbound(status, sending_started_at)")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_outbound_source_event ON oracle_wa_outbound(source_event_id) "
                  "WHERE source_event_id <> ''")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_chats_source_event ON whatsapp_chats(source_event_id) "

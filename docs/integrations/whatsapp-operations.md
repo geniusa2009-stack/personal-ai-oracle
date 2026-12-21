@@ -35,3 +35,19 @@ The bridge must POST events to `/bridge/webhook` with `X-Oracle-Bridge-Signature
 ## Migration
 `database.init_database()` adds seven `oracle_*` tables with `CREATE TABLE IF NOT EXISTS`; no existing table is altered or dropped.
 Rollback = ignore/drop the new tables; no old data depends on them.
+
+## Recovery worker (explicit, not automatic)
+`channel_worker.py` is **not** started by the Flask app (it has no background-task framework and a hidden thread in a web process would be surprising).
+Run it yourself:
+```bash
+.venv/bin/python channel_worker.py --once     # one bounded pass (cron/launchd)
+.venv/bin/python channel_worker.py --loop     # long-running
+```
+or `RecoveryWorker().start()/stop()` from your own process (one worker per process; one active worker across processes via a DB lease).
+A pass: reprocesses retryable/expired-lease inbound events, escalates stuck `sending` operations to `needs_owner_resolution`, continues owner-approved
+drafts that never reached `sending`. It never retries `unknown`/`needs_owner_resolution`. `RecoveryWorker().status()` and `channel_layer.outbound_status()` /
+`list_events()` show counts and states without message content. Until a worker runs, nothing recovers by itself, except that Meta's redelivery after a 503
+re-claims retryable events.
+* Owner must act on `unknown` / `needs_owner_resolution`: check the phone, then `channel_layer.resolve_unknown(id, "sent"|"not_sent", owner_authorized=True)`.
+* Agents need `channel.account.<transport>.<account>` in their capabilities to draft/recall for that account (wildcards do not grant it).
+* Test sessions are redirected to a temporary database by `conftest.py` and fail if the real `~/.personal_ai_oracle/oracle.db` changes.

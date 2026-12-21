@@ -145,10 +145,10 @@ def test_payload_without_an_account_makes_an_inert_draft_until_owner_binds_it(tw
     del p["entry"][0]["changes"][0]["value"]["metadata"]
     whatsapp_agent.handle_incoming(p)
     d = drafts()[0]
-    assert d["account"] == "default"
+    assert d["account"] == "unknown"
     assert cl.approve_and_send(d["wa_message_id"])["error"] == "account_unknown"
     cl.adopt_legacy_draft(d["wa_message_id"], "meta_cloud", "A", owner_authorized=True)
-    assert cl.approve_and_send(d["wa_message_id"])["error"] == "recipient_not_allowed"   # default-account history grants nothing
+    assert cl.approve_and_send(d["wa_message_id"])["error"] == "recipient_not_allowed"   # unknown-account history grants nothing
 
 
 # ====================================================================== 2. account-scoped authorization
@@ -205,7 +205,7 @@ def test_auto_send_allowlist_is_exact_to_transport_account_sender(two_accounts, 
     assert a.sent == [] and len(b.sent) == 1
     p = payload("A", "wamid.c")
     del p["entry"][0]["changes"][0]["value"]["metadata"]
-    monkeypatch.setenv("WA_AUTO_SEND_ALLOWLIST", f"meta_cloud:default:{SENDER}")
+    monkeypatch.setenv("WA_AUTO_SEND_ALLOWLIST", f"meta_cloud:unknown:{SENDER}")
     whatsapp_agent.handle_incoming(p)                                  # unknown account never auto-sends
     assert len(b.sent) == 1 and a.sent == []
 
@@ -329,7 +329,7 @@ def test_processing_failure_is_recorded_retryable_and_recovers_with_one_reply(tw
     out = whatsapp_agent.handle_incoming(payload("A", "wamid.f"))
     assert out[0]["status"] == "retry_pending" and drafts() == []
     e = events()[0]
-    assert e["processing_state"] == "retryable" and "model down" in e["last_error"] and e["attempts"] == 1
+    assert e["processing_state"] == "retryable" and e["last_error"] == "RuntimeError" and e["attempts"] == 1   # class only, never the message
     assert whatsapp_agent.handle_incoming(payload("A", "wamid.f"))[0]["status"] == "duplicate"      # still in backoff
     conn = database.get_conn()
     conn.execute("UPDATE oracle_channel_events SET not_before=0")

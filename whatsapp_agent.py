@@ -207,7 +207,7 @@ def handle_incoming(payload: dict) -> list:
     return process_events(channel_layer.normalize_meta_payload(payload))
 
 
-def handle_bridge_event(payload: dict, account: str = "default") -> list:
+def handle_bridge_event(payload: dict, account: str) -> list:
     """Linked-device bridge event (Oracle's bridge contract) -> events -> the same pipeline."""
     return process_events(channel_layer.normalize_bridge_event(payload, account))
 
@@ -249,21 +249,23 @@ def retry_pending_events(limit: int = 20) -> list:
 
 
 def _process_claimed(ev, claim: dict) -> dict:
-    wa_id, text, cid, eid = ev.peer_id, ev.text, ev.conversation_id, claim["event_id"]
+    """Run one claimed event. Every state write is fenced by the claim token: if the lease was lost to another worker
+    this worker stops and never overwrites the newer worker's state."""
+    wa_id, text, cid, eid, tok = ev.peer_id, ev.text, ev.conversation_id, claim["event_id"], claim["token"]
     mode = os.environ.get("WA_AUTO_REPLY", "draft").lower()
+    lost = {"wa_id": wa_id, "status": "lost_lease"}
     try:
-        channel_layer.set_event_state(eid, "processing")
+        if not channel_layer.renew_lease(eid, tok):
+            return lost
         contact = db.upsert_contact(wa_id, ev.metadata.get("profile_name") or None)
         if ev.message_type != "text" or not text:
-            channel_layer.set_event_state(eid, "processed", error="recorded_no_reply")   # media: recorded, never answered
+            channel_layer.set_event_state(eid, "processed", token=tok, error="recorded_no_reply")   # media: recorded, never answered
             return {"wa_id": wa_id, "status": "recorded", "type": ev.message_type}
         if not channel_layer.agent_may_access(cid):
-            channel_layer.set_event_state(eid, "processed", error="agent_access_denied")
+            channel_layer.set_event_state(eid, "processed", token=tok, error="agent_access_denied")
             return {"wa_id": wa_id, "status": "agent_access_denied"}
-        existing = channel_layer.draft_for_event(eid)       # a retry must not generate or create a second reply
-        if existing:
-            draft, reply = existing, "(existing)"
-        else:
+        draft = channel_layer.draft_for_event(eid)          # a retry must not generate or create a second reply
+        if draft is None:
             reply = None
             try:
                 import income_hunter
@@ -278,25 +280,34 @@ def _process_claimed(ev, claim: dict) -> dict:
                     reply = generate_reply(text, contact, history=history)
                 finally:
                     _CONVERSATION.reset(token)
+            if not channel_layer.renew_lease(eid, tok):      # generation can be slow: re-check ownership before writing
+                return lost
             database.save_chat(wa_id, text, reply, conversation_id=cid, source_event_id=eid)
             if not reply:
-                channel_layer.set_event_state(eid, "processed", error="no_reply_generated")
+                channel_layer.set_event_state(eid, "processed", token=tok, error="no_reply_generated")
                 return {"wa_id": wa_id, "mode": mode, "status": "no_reply"}
             draft = channel_layer.create_draft(wa_id, reply, transport=ev.transport, account=ev.account, created_by="whatsapp_agent",
                                                conversation_id=cid, source_event_id=eid)
         result = {"wa_id": wa_id, "mode": "draft", "status": "draft"}
         if mode == "send" and _auto_send_allowed(ev.transport, ev.account, wa_id):
-            if draft.get("status", "draft") == "draft":
+            if not channel_layer.renew_lease(eid, tok):      # never start an external send without owning the claim
+                return lost
+            if draft["status"] == "draft":
                 sent = channel_layer.approve_and_send(draft["draft_id"], approved_by="policy:auto_send",
                                                       account=ev.account, transport=ev.transport)
-                result = {"wa_id": wa_id, "mode": "send", "status": sent.get("state", "failed")}
+            elif draft["status"] == "approved":              # crash after approval, before the send intent was persisted
+                sent = channel_layer.resume_approved(draft["draft_id"])
+            else:                                            # sending / sent / unknown / needs_owner_resolution: never resend
+                sent = {"state": draft["status"]}
+            result = {"wa_id": wa_id, "mode": "send", "status": sent.get("state", "failed")}
         elif mode == "send":
             channel_layer.audit("system", "auto_send_downgraded", cid, reason="not_in_allowlist")
-        channel_layer.set_event_state(eid, "processed")
+        if not channel_layer.set_event_state(eid, "processed", token=tok):
+            return lost
         return result
-    except Exception as exc:                                  # record, never crash the webhook; recovery is explicit
+    except Exception as exc:                                  # record the class only (never message text/credentials)
         retryable = not isinstance(exc, (ValueError, channel_layer.ChannelError))
-        state = channel_layer.fail_event(eid, f"{type(exc).__name__}: {exc}", retryable=retryable)
+        state = channel_layer.fail_event(eid, type(exc).__name__, retryable=retryable, token=tok)
         return {"wa_id": wa_id, "status": "retry_pending" if state == "retryable" else state}
 
 

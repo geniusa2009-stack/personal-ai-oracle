@@ -19,7 +19,14 @@
 | Composite idempotency | `wa_processed_messages` keyed on message id only | **Fixed** (composite key; legacy table read-only) |
 | Panic wipe | New WhatsApp tables were not in the wipe list | **Fixed** |
 
-Remaining risks: SQLite DB, WAL and media are not encrypted at rest (rely on disk encryption); `wa_messages` still stores plain text;
+| Stale worker overwrite | Event writes were unfenced | **Fixed** (claim token on every write; tested with real threads) |
+| Blind resend after crash | A crash in `sending` left no recovery state | **Fixed** (durable intent, escalate-only recovery, owner resolution) |
+| Error text leakage | Exceptions were stored as text | **Fixed** (error class only; asserted against tokens and message text) |
+| Agent account scope | Any agent with `channel.read` could address any open conversation | **Fixed** (explicit per-account capability) |
+| Implicit `default` account | Missing account silently became `default` | **Fixed** (`unknown`, never authorizes; bridge account is required) |
+| Tests writing the real DB | Import-time tool registration wrote policy rows to `~/.personal_ai_oracle/oracle.db` | **Fixed** (`conftest.py` redirect + session guard). Earlier runs left policy-log rows there (no WhatsApp rows); not deleted |
+
+Remaining risks: `contacts` and `wa_messages` are still keyed by sender only (profile notes/name and the raw message log are shared across accounts; they authorize nothing and are not used for history, but notes about a person do appear in prompts for that person on any account); the in-process rate limiter is per process; a crash between WhatsApp accepting a message and Oracle saving the result can only be resolved by the owner (no provider idempotency); Meta platform-terms review not done; SQLite DB, WAL and media are not encrypted at rest (rely on disk encryption); `wa_messages` still stores plain text;
 no retention/expiry job for events or memory; the bridge contract is unverified; legacy drafts (no binding row) are bound to the stored
 row at approval time, so tampering before first approval cannot be detected for them; the Meta platform terms, consent and
 privacy-law review was **not** performed by a lawyer.

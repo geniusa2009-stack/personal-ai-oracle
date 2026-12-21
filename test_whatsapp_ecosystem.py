@@ -287,14 +287,14 @@ def test_meta_unconfigured_and_local_rate_limit(monkeypatch):
 
 def test_bridge_is_loopback_only_signed_and_declares_only_its_capabilities():
     with pytest.raises(cl.ChannelError):
-        cl.BridgeTransport("http://192.168.1.5:9000", "s")
+        cl.BridgeTransport("http://192.168.1.5:9000", "s", "a")
     with pytest.raises(cl.ChannelError):
-        cl.BridgeTransport("https://example.com", "s")
-    b = cl.BridgeTransport("http://127.0.0.1:9000", "bridge-secret")
+        cl.BridgeTransport("https://example.com", "s", "a")
+    b = cl.BridgeTransport("http://127.0.0.1:9000", "bridge-secret", "a")
     assert b.supports("send_text") and not b.supports("group_metadata") and not b.supports("delivery_status")
     raw = b'{"event":"message"}'
     assert b.verify(raw, b.sign(raw)) and not b.verify(raw + b" ", b.sign(raw)) and not b.verify(raw, "")
-    assert not cl.BridgeTransport("http://localhost:1", "").verify(raw, "")
+    assert not cl.BridgeTransport("http://localhost:1", "", "a").verify(raw, "")
 
 
 def test_bridge_events_flow_through_the_same_pipeline_and_groups_are_closed_by_default(reply):
@@ -382,7 +382,11 @@ def test_memory_deletion_needs_owner_and_stays_in_scope():
 
 def test_agent_can_draft_through_gateway_but_has_no_send_tool_and_groups_stay_closed(fake):
     conv = make_conv("201000000001")
-    agent = agent_system.create_agent(SCOPE, "wa-agent", "writer", "draft replies", ["channel.draft", "channel.read"])
+    agent = agent_system.create_agent(SCOPE, "wa-agent", "writer", "draft replies",
+                                      ["channel.draft", "channel.read", "channel.account.meta_cloud.acct"])
+    unbound = agent_system.create_agent(SCOPE, "unbound", "writer", "no account", ["channel.draft", "channel.read", "channel.*"])
+    refused = gw.invoke(gw.Request("channel.draft", {"conversation_id": conv, "body": "x"}, SCOPE, actor="agent", agent_id=unbound))
+    assert "agent_access_denied" in json.dumps(refused) and db.list_wa_messages(status="draft") == []
     v = gw.invoke(gw.Request("channel.draft", {"conversation_id": conv, "body": "تمام"}, SCOPE, actor="agent", agent_id=agent))
     assert v["status"] != "blocked" and fake.sent == []
     assert len(db.list_wa_messages(status="draft")) == 1
