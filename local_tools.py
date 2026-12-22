@@ -481,6 +481,10 @@ def _append_audit(tool_id: str, result: dict[str, Any]) -> None:
 
 def execute(tool_id: str, tool_input: str | dict) -> dict[str, Any]:
     """Run a local tool and append a private audit record without storing file contents."""
+    import capability_gateway
+    blocked = capability_gateway.guard(tool_id)
+    if blocked is not None:
+        return blocked
     result = _execute(tool_id, tool_input)
     _append_audit(tool_id, result)
     return result

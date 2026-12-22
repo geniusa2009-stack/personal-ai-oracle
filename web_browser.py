@@ -136,6 +136,10 @@ def _ensure_browser():
 
 
 def execute(tool_id: str, tool_input: dict[str, Any] | str) -> dict[str, Any]:
+    import capability_gateway
+    blocked = capability_gateway.guard(tool_id)
+    if blocked is not None:
+        return blocked
     if isinstance(tool_input, str):
         import json
         try:

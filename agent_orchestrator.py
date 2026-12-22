@@ -329,30 +329,35 @@ def _execute_step(
                 "status": "blocked", "input": "",
                 "result": "Remote deletion remains disabled until a signed one-time owner approval exchange is implemented. Other owner-authorized Mac actions are checked by the Mac-local policy.",
             }
-        if tool_id.startswith("local.") and not is_cloud_runtime:
-            import execution_policy
-            policy_scope = (
-                memory_scope or os.environ.get("ORACLE_MEMORY_SCOPE")
-                or os.environ.get("ORACLE_WORKFLOW_SCOPE") or "user:oracle-owner"
-            )
-            authorization = execution_policy.authorize_action(
-                tool_id, step["input"], scope=policy_scope
-            )
-            if not authorization.get("allowed") and authorization.get("reason") != "human_approval_required":
-                return {
-                    "tool_id": tool_id, "name": step["tool"]["name"],
-                    "status": "blocked", "input": "",
-                    "result": "This local tool is not recognized by the deterministic execution policy.",
-                }
-            if not authorization.get("allowed"):
-                return {
-                    "tool_id": tool_id, "name": step["tool"]["name"],
-                    "status": "awaiting_approval", "input": "",
-                    "result": "Paused before the local action. Review and approve this exact operation in Oracle Control Center.",
-                    "approval_id": authorization.get("approval_id", ""),
-                    "action_digest": authorization.get("action_digest", ""),
-                    "preview": authorization.get("preview", {}),
-                }
+        import capability_gateway
+        import execution_policy
+        policy_scope = (
+            memory_scope or os.environ.get("ORACLE_MEMORY_SCOPE")
+            or os.environ.get("ORACLE_WORKFLOW_SCOPE") or "user:oracle-owner"
+        )
+        try:
+            gateway_payload = execution_policy._payload(step["input"])
+        except Exception:
+            gateway_payload = {}
+        # Every tool class passes the central gateway first; approval stays in execution_policy.
+        verdict = capability_gateway.authorize(capability_gateway.Request(
+            tool_id, gateway_payload, policy_scope, actor="orchestrator",
+            defer_local_policy=is_cloud_runtime and tool_id.startswith("local.")))
+        if verdict.decision == capability_gateway.DENY:
+            return {
+                "tool_id": tool_id, "name": step["tool"]["name"],
+                "status": "blocked", "input": "",
+                "result": "The authorization gateway denied this tool: " + "; ".join(verdict.explain),
+            }
+        if verdict.decision == capability_gateway.AWAITING_APPROVAL:
+            return {
+                "tool_id": tool_id, "name": step["tool"]["name"],
+                "status": "awaiting_approval", "input": "",
+                "result": "Paused before the action. Review and approve this exact operation in Oracle Control Center.",
+                "approval_id": verdict.approval_id,
+                "action_digest": verdict.action_digest,
+                "preview": verdict.preview,
+            }
         review = (
             _preflight_local_action(task, step, memory_scope)
             if tool_id.startswith("local.") and not is_cloud_runtime
@@ -384,6 +389,7 @@ def _execute_step(
             result = local_tools.execute(tool_id, step["input"])
         else:
             result = web_browser.execute(tool_id, step["input"])
+        capability_gateway.record_outcome(verdict, result)
         result["tool_id"] = tool_id
         result["input"] = step["input"][:2000]
         if review is not None:

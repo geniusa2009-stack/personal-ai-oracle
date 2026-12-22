@@ -93,7 +93,7 @@ def list_memories(
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1 or limit > 1000:
         raise MemoryValidationError("limit must be an integer from 1 to 1000")
 
-    clauses = ["scope = ?"]
+    clauses = ["scope = ?", "status IN ('active', 'conflicted')"]   # superseded/consolidated stay stored, not served
     params: list[object] = [scope]
     if memory_type is not None:
         clauses.append("memory_type = ?")

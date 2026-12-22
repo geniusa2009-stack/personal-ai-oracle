@@ -328,10 +328,76 @@ def init_database():
         );
         CREATE INDEX IF NOT EXISTS idx_oracle_model_events_scope_id
             ON oracle_model_events(scope, id DESC);
+
+        -- Unified intelligence platform (additive; no existing table is altered destructively).
+        CREATE TABLE IF NOT EXISTS oracle_gateway_audit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, invocation_id TEXT NOT NULL,
+            task_id TEXT NOT NULL DEFAULT '', agent_id TEXT NOT NULL DEFAULT '', skill_id TEXT NOT NULL DEFAULT '',
+            tool_id TEXT NOT NULL, capability TEXT NOT NULL, risk TEXT NOT NULL, decision TEXT NOT NULL,
+            reason TEXT NOT NULL, approval_id TEXT NOT NULL DEFAULT '', action_digest TEXT NOT NULL DEFAULT '',
+            outcome TEXT NOT NULL DEFAULT '', prev_hash TEXT NOT NULL, entry_hash TEXT NOT NULL, created_at REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_oracle_gateway_audit_scope ON oracle_gateway_audit(scope, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_oracle_gateway_audit_task ON oracle_gateway_audit(task_id);
+
+        CREATE TABLE IF NOT EXISTS oracle_gateway_policy_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, change_type TEXT NOT NULL,
+            subject TEXT NOT NULL, detail_json TEXT NOT NULL, actor TEXT NOT NULL,
+            prev_hash TEXT NOT NULL, entry_hash TEXT NOT NULL, created_at REAL NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS oracle_agents (
+            agent_id TEXT PRIMARY KEY, scope TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL,
+            objective TEXT NOT NULL, capabilities_json TEXT NOT NULL, parent_agent_id TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_oracle_agents_scope ON oracle_agents(scope, state);
+        CREATE TABLE IF NOT EXISTS oracle_agent_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, agent_id TEXT NOT NULL, scope TEXT NOT NULL,
+            event TEXT NOT NULL, detail_json TEXT NOT NULL DEFAULT '{}', created_at REAL NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS oracle_tasks (
+            task_id TEXT PRIMARY KEY, scope TEXT NOT NULL, goal_digest TEXT NOT NULL, title TEXT NOT NULL,
+            status TEXT NOT NULL, steps_json TEXT NOT NULL, next_step INTEGER NOT NULL DEFAULT 0,
+            deps_json TEXT NOT NULL DEFAULT '[]', parent_task_id TEXT NOT NULL DEFAULT '',
+            agent_id TEXT NOT NULL DEFAULT '', skill_id TEXT NOT NULL DEFAULT '',
+            workflow_id TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL DEFAULT 3, not_before REAL NOT NULL DEFAULT 0,
+            lease_owner TEXT NOT NULL DEFAULT '', lease_expires REAL NOT NULL DEFAULT 0,
+            approval_id TEXT NOT NULL DEFAULT '', last_error TEXT NOT NULL DEFAULT '',
+            results_json TEXT NOT NULL DEFAULT '[]', memory_refs_json TEXT NOT NULL DEFAULT '[]',
+            created_at REAL NOT NULL, updated_at REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_oracle_tasks_scope_status ON oracle_tasks(scope, status, not_before);
         """
     )
+    _migrate_unified_platform(conn)
     conn.commit()
     conn.close()
+
+
+_MEMORY_PLATFORM_COLUMNS = (
+    ("status", "TEXT NOT NULL DEFAULT 'active'"),        # active | superseded | conflicted | consolidated
+    ("certainty", "TEXT NOT NULL DEFAULT 'unverified'"),  # confirmed | assumed | unverified
+    ("subject_key", "TEXT NOT NULL DEFAULT ''"),
+    ("sensitivity", "TEXT NOT NULL DEFAULT 'private'"),   # private | shareable
+    ("provenance_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ("task_id", "TEXT NOT NULL DEFAULT ''"),
+    ("supersedes_id", "INTEGER NOT NULL DEFAULT 0"),
+    ("updated_at", "TEXT NOT NULL DEFAULT ''"),
+)
+
+
+def _migrate_unified_platform(conn) -> None:
+    """Additive, idempotent column migration for ``memories``; never drops or rewrites rows."""
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(memories)").fetchall()}
+    for name, ddl in _MEMORY_PLATFORM_COLUMNS:
+        if name not in existing:
+            conn.execute(f"ALTER TABLE memories ADD COLUMN {name} {ddl}")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_subject ON memories(scope, subject_key, status)")
+    if conn.execute("SELECT 1 FROM memories WHERE updated_at = '' LIMIT 1").fetchone():
+        conn.execute("UPDATE memories SET updated_at = created_at WHERE updated_at = ''")
 
 
 # --------------------------------------------------------------------------
