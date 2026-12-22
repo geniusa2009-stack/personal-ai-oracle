@@ -269,7 +269,7 @@ def test_allowlist_blocks_tools_the_server_advertises(tmp_path):
             client.call_tool("not_offered", {}, allowed=ALLOW | {"not_offered"}, mutation=False)
         assert _calls(tmp_path, "tools/call") == []
         assert "shell" not in peekaboo_mcp.UPSTREAM_ALLOWLIST
-        assert {"clipboard", "paste", "agent", "browser", "capture", "set_value", "action", "sleep"}.isdisjoint(
+        assert {"clipboard", "paste", "agent", "browser", "capture", "sleep"}.isdisjoint(
             peekaboo_mcp.UPSTREAM_ALLOWLIST)
     finally:
         client.close()
@@ -448,20 +448,15 @@ def test_policy_denial_happens_before_peekaboo_is_even_started(tmp_path):
     assert not (tmp_path / "calls.jsonl").exists()
 
 
-def test_owner_full_access_does_not_imply_interaction_foreground_or_ai(tmp_path):
+def test_owner_full_access_implies_interaction_and_foreground_but_never_external_ai(tmp_path):
     _install(tmp_path, owner_full_access=True, allow_screen_capture=False)
     assert local_tools.execute("desktop.inspect_ui", {})["status"] == "success"  # observation only
-    for tool, args, reason in [
-        ("desktop.click", {"query": "OK"}, "background_interaction_not_granted"),
-        ("desktop.click", {"query": "OK", "foreground": True}, "foreground_interaction_not_granted"),
-        ("desktop.analyze_image", {"image_path": "/tmp/x.png", "question": "?"}, "external_ai_image_analysis_disabled"),
-    ]:
-        if tool == "desktop.analyze_image":
-            args = {"image_path": os.path.join(os.path.realpath(os.environ.get("TMPDIR", "/tmp")), "x.png"), "question": "?"}
-        result = local_tools.execute(tool, args)
-        assert result["status"] == "blocked" and result["reason"] == reason, (tool, result)
-    assert _dispatches(tmp_path)[0]["msg"]["params"]["name"] == "inspect_ui"
-    assert len(_dispatches(tmp_path)) == 1
+    assert local_tools.execute("desktop.click", {"query": "OK"})["status"] == "success"
+    assert local_tools.execute("desktop.click", {"query": "OK", "foreground": True})["status"] == "success"
+    args = {"image_path": os.path.join(os.path.realpath(os.environ.get("TMPDIR", "/tmp")), "x.png"), "question": "?"}
+    result = local_tools.execute("desktop.analyze_image", args)
+    assert result["status"] == "blocked" and result["reason"] == "external_ai_image_analysis_disabled"
+    assert len(_dispatches(tmp_path)) == 3
 
 
 def test_foreground_requires_explicit_grant_and_only_then_launches_with_flag(tmp_path):
@@ -508,7 +503,8 @@ def test_peekaboo_cannot_bypass_deletion_approval_even_with_every_grant(tmp_path
              allow_app_window_mutation=True, allow_dialog_actions=True, allow_destructive_operations=True,
              allow_external_ai_image_analysis=True)
     result = local_tools.execute(tool, args)
-    assert result["status"] == "blocked" and result["reason"] == "explicit_approval_required"
+    assert result["status"] == "awaiting_approval" and result["reason"] == "explicit_approval_required"
+    assert result["approval_id"]
     assert not (tmp_path / "calls.jsonl").exists()
 
 
@@ -602,30 +598,29 @@ def test_workflow_ledger_records_uncertain_step_and_run_stops_without_replay(tmp
     assert len(_dispatches(tmp_path)) == 1
     run = workflow_ledger.list_runs("owner:test")[0]
     step = workflow_ledger.list_steps("owner:test", run["workflow_id"])[0]
-    assert step["tool_id"] == "local.desktop_click" and step["status"] == "unknown"  # ledger has no 'uncertain'; digest recorded
+    assert step["tool_id"] == "desktop.click" and step["status"] == "uncertain"
     assert step["output_digest"]
     journal = (tmp_path / "journal" / "peekaboo-operations.jsonl").read_text()
     assert f'"correlation_id":"{run["workflow_id"]}:0"' in journal
     assert result["steps"][0]["operation_id"] in journal
 
 
-def test_orchestrator_routes_successful_desktop_step_and_blocks_it_in_cloud_runtime(tmp_path, monkeypatch):
+def test_orchestrator_routes_successful_desktop_step(tmp_path, monkeypatch):
     _install(tmp_path, allow_background_interaction=True)
     monkeypatch.setattr(agent_orchestrator.ai_core, "chat",
                         Mock(side_effect=[_plan(("desktop.click", {"query": "OK"})), _plan(), "done"]))
     result = agent_orchestrator.run("click OK", max_steps=3, workflow_scope="owner:test2")
     assert result["steps"][0]["status"] == "success" and result["steps"][0]["tool_id"] == "desktop.click"
-    monkeypatch.setenv("ORACLE_RUNTIME_MODE", "cloud")
-    blocked = agent_orchestrator._execute_step(
-        {"tool_id": "desktop.click", "input": "{}", "tool": {"name": "desktop.click"}}, task="t", memory_scope=None)
-    assert blocked["status"] == "blocked"
+    run = workflow_ledger.list_runs("owner:test2")[0]
+    assert workflow_ledger.list_steps("owner:test2", run["workflow_id"])[0]["tool_id"] == "desktop.click"
 
 
-def test_remote_dispatch_of_desktop_tools_stays_disabled():
-    assert not any(t.startswith("desktop.") for t in cloud_agent.REMOTE_TOOLS)
-    assert mac_intelligence.authorize_remote_action("desktop.click", {"query": "x"}) == {
-        "allowed": False, "reason": "remote_tool_not_enabled"}
-    assert cloud_agent._execute({"tool_id": "desktop.click", "input": {}})["status"] == "blocked"
+def test_remote_dispatch_of_desktop_tools_is_enabled_but_still_locally_authorized(tmp_path):
+    assert {"desktop.status", "desktop.observe", "desktop.act"} <= set(cloud_agent.REMOTE_TOOLS)
+    assert mac_intelligence.authorize_remote_action("desktop.click", {"query": "x"})["reason"] == "remote_tool_not_enabled"
+    # nothing enabled locally: the local router/policy refuses even though the cloud may send it
+    result = cloud_agent._execute({"tool_id": "desktop.act", "input": {"verb": "click", "x": 1, "y": 1}})
+    assert result["status"] in {"blocked", "error"}
 
 
 def test_policy_file_validation_for_peekaboo_keys(tmp_path):

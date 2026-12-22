@@ -323,13 +323,6 @@ def _execute_step(
 
     if tool_id.startswith(("local.", "web.", "screen.", "desktop.")):
         is_cloud_runtime = os.environ.get("ORACLE_RUNTIME_MODE", "local").strip().lower() == "cloud"
-        if tool_id.startswith("desktop.") and is_cloud_runtime:
-            # Remote-to-local dispatch of Peekaboo tools is not wired (cloud_agent.py allowlist); fail closed.
-            return {
-                "tool_id": tool_id, "name": step["tool"]["name"],
-                "status": "blocked", "input": "",
-                "result": "Peekaboo desktop tools run only on the Mac itself; remote dispatch is not enabled.",
-            }
         if tool_id.startswith("local.") and is_cloud_runtime and tool_id == "local.delete_path":
             return {
                 "tool_id": tool_id, "name": step["tool"]["name"],
@@ -517,9 +510,7 @@ def _run_core(
                     workflow_scope,
                     workflow_id,
                     step_index,
-                    # The ledger only accepts local.*/web.*/feature:N IDs; record desktop.* as local.desktop_*.
-                    ("local." + step["tool_id"].replace(".", "_", 1)
-                     if step["tool_id"].startswith("desktop.") else step["tool_id"]),
+                    step["tool_id"],
                     step["input"],
                 )
             except Exception:
@@ -527,7 +518,7 @@ def _run_core(
                 pass
         if step["tool_id"].startswith("desktop."):
             import peekaboo_mcp
-            with peekaboo_mcp.correlation_context(workflow_id, step_index):
+            with peekaboo_mcp.correlation_context(workflow_id, step_index, workflow_scope):
                 result = _execute_step(step, task=task, memory_scope=memory_scope)
         else:
             result = _execute_step(
@@ -760,7 +751,7 @@ def run(
     if workflow_id:
         try:
             import workflow_ledger
-            failures = {"error", "failed", "blocked", "blocked_by_executor", "awaiting_approval", "timeout"}
+            failures = {"error", "failed", "blocked", "blocked_by_executor", "awaiting_approval", "timeout", "uncertain"}
             status = (
                 "partial" if result.get("approval_pending")
                 or any(str(item.get("status", "")).lower() in failures for item in result.get("steps", []))
