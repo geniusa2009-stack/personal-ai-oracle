@@ -49,6 +49,12 @@ FAKE_SERVER = textwrap.dedent('''
         log.write(json.dumps({"argv": sys.argv[1:], "msg": msg}) + "\\n"); log.flush()
         method = msg.get("method")
         if method == "initialize":
+            kind = cfg.get("init", "ok")
+            if kind == "exit": sys.exit(3)
+            if kind == "rpc_error": send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32603, "message": "boom"}}); continue
+            if kind == "not_object": send({"jsonrpc": "2.0", "id": msg["id"], "result": "ready"}); continue
+            if kind == "no_version": send({"jsonrpc": "2.0", "id": msg["id"], "result": {"capabilities": {}, "serverInfo": {"name": "peekaboo-mcp", "version": "4.9.12"}}}); continue
+            if kind == "no_info": send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": "2025-06-18", "capabilities": {}}}); continue
             send({"jsonrpc": "2.0", "id": msg["id"], "result": {
                 "protocolVersion": cfg.get("protocol", "2025-06-18"), "capabilities": {"tools": {}},
                 "serverInfo": {"name": cfg.get("server_name", "peekaboo-mcp"), "version": cfg.get("version", "4.9.12")}}})
@@ -117,10 +123,108 @@ def test_initialize_negotiates_protocol_and_sends_initialized(tmp_path):
         client.start()
         assert client.protocol_version == "2025-06-18"
         assert client.server_info == {"name": "peekaboo-mcp", "version": "4.9.12"}
+        # A notification has no reply, so start() returning does not mean the server has read it yet. A real round trip
+        # does: the server handles its input in order, so everything before tools/list is in its log once it answers.
+        client.list_tools()
         methods = [r["msg"].get("method") for r in _calls(tmp_path)]
-        assert methods == ["initialize", "notifications/initialized"]
+        assert methods == ["initialize", "notifications/initialized", "tools/list"]
         init = _calls(tmp_path, "initialize")[0]["msg"]["params"]
         assert init["protocolVersion"] in peekaboo_mcp.SUPPORTED_PROTOCOL_VERSIONS
+    finally:
+        client.close()
+
+
+def _methods(tmp_path):
+    return [r["msg"].get("method") for r in _calls(tmp_path)]
+
+
+@pytest.mark.parametrize("cfg", [{"init": "rpc_error"}, {"init": "not_object"}, {"init": "no_version"},
+                                 {"init": "no_info"}, {"protocol": "1999-01-01"}])
+def test_failed_initialization_sends_no_initialized_and_leaves_a_clean_client(tmp_path, cfg):
+    client = MCPStdioClient(_server(tmp_path, **cfg), env=build_minimal_env(), request_timeout=5)
+    with pytest.raises(peekaboo_mcp.PeekabooError):
+        client.start()
+    assert not client.running and client.protocol_version == "" and client.server_info == {} and client._pending == {}
+    assert _methods(tmp_path) == ["initialize"]   # the child has exited, so its log is complete
+
+
+def test_initialized_is_sent_exactly_once_per_connection(tmp_path):
+    client = _client(tmp_path)
+    try:
+        client.start()
+        client.start()
+        client.list_tools()
+        client.start()
+        client.request("tools/list")
+        assert _methods(tmp_path).count("initialize") == 1
+        assert _methods(tmp_path).count("notifications/initialized") == 1
+    finally:
+        client.close()
+
+
+def test_reconnect_repeats_the_handshake_in_order_on_the_new_process(tmp_path):
+    client = _client(tmp_path)
+    try:
+        client.list_tools()
+        first = client._proc
+        client.close()
+        assert first.poll() is not None and not client.running and client.protocol_version == ""
+        client.list_tools()
+        assert client._proc is not first and client.starts == 2 and client.protocol_version == "2025-06-18"
+        assert _methods(tmp_path) == ["initialize", "notifications/initialized", "tools/list"] * 2
+    finally:
+        client.close()
+
+
+def test_failed_reconnect_does_not_keep_the_previous_session_state(tmp_path):
+    client = _client(tmp_path)
+    client.start()
+    client.close()
+    (tmp_path / "fake_mode.json").write_text(json.dumps({"init": "rpc_error"}), encoding="utf-8")
+    with pytest.raises(peekaboo_mcp.PeekabooError):
+        client.start()
+    assert client.protocol_version == "" and client.server_info == {} and not client.running
+
+
+def test_server_exiting_during_initialize_fails_fast_and_reaps_the_child(tmp_path):
+    client = MCPStdioClient(_server(tmp_path, init="exit"), env=build_minimal_env(), startup_timeout=15)
+    began = time.monotonic()
+    with pytest.raises(peekaboo_mcp.PeekabooProcessError):
+        client.start()
+    assert time.monotonic() - began < 10 and client._proc is None and not client.running
+
+
+def test_late_reader_of_a_previous_process_cannot_fail_the_new_connection(tmp_path):
+    client = _client(tmp_path)
+    try:
+        client.start()
+        pending = peekaboo_mcp._Pending()
+        client._pending[999] = pending                       # a request in flight on the current process
+        old = Mock()
+        old.stdout.readline.return_value = b""               # the previous process's reader only now sees EOF
+        client._read_stdout(old)
+        assert pending.error is None and not pending.event.is_set() and client._pending == {999: pending}
+        assert client.running
+    finally:
+        client._pending.clear()
+        client.close()
+
+
+def test_connection_that_broke_before_the_request_was_registered_does_not_wait_for_the_timeout(tmp_path):
+    client = _client(tmp_path)
+    try:
+        client.start()
+
+        class BreaksOnRegister(dict):
+            def __setitem__(self, key, value):
+                super().__setitem__(key, value)
+                client._broken = peekaboo_mcp.PeekabooProcessError("reader saw EOF")   # after the check, before the wait
+
+        client._pending = BreaksOnRegister()
+        began = time.monotonic()
+        with pytest.raises(peekaboo_mcp.PeekabooNotSentError):
+            client.request("tools/list", timeout=5)
+        assert time.monotonic() - began < 2 and len(client._pending) == 0
     finally:
         client.close()
 
