@@ -292,7 +292,6 @@ class MCPStdioClient:
                 raise PeekabooRestartLimitError("Peekaboo restart limit reached; owner intervention required")
             self._starts += 1
             self._broken = None
-            self._tools = {}
             self._stderr.clear()
             self._stderr_size = 0
             try:
@@ -318,6 +317,8 @@ class MCPStdioClient:
 
     def _terminate(self) -> None:
         proc, self._proc = self._proc, None
+        # Everything negotiated belongs to the connection being torn down; a new process must negotiate again.
+        self.protocol_version, self.server_info, self._tools = "", {}, {}
         self._fail_pending(PeekabooProcessError("Peekaboo connection closed"))
         if proc is None:
             return
@@ -351,9 +352,7 @@ class MCPStdioClient:
                     continue
                 self._dispatch(proc, line)
         except Exception as exc:  # noqa: BLE001 - every failure poisons the connection
-            if self._proc is proc:
-                self._broken = exc
-            self._fail_pending(exc)
+            self._fail_pending(exc, proc)
             if isinstance(exc, (PeekabooOutputTooLarge, PeekabooProtocolError)):
                 with contextlib.suppress(OSError):
                     os.killpg(proc.pid, signal.SIGKILL)
@@ -398,8 +397,14 @@ class MCPStdioClient:
             pending.response = message
             pending.event.set()
 
-    def _fail_pending(self, exc: Exception) -> None:
+    def _fail_pending(self, exc: Exception, proc: subprocess.Popen | None = None) -> None:
+        """Fail every waiting request. A reader passes its ``proc``: if that process is no longer the current one (it was
+        closed or replaced), its end of stream says nothing about the new connection and is ignored."""
         with self._pending_lock:
+            if proc is not None:
+                if self._proc is not proc:
+                    return
+                self._broken = exc          # set under the same lock request() uses to register
             items, self._pending = list(self._pending.values()), {}
         for pending in items:
             pending.error = exc
@@ -423,6 +428,9 @@ class MCPStdioClient:
         pending = _Pending()
         with self._pending_lock:
             self._pending[request_id] = pending
+            if self._broken is not None:          # the reader failed before this request could be failed with it
+                self._pending.pop(request_id, None)
+                raise PeekabooNotSentError("Peekaboo is not running")
         message: dict[str, Any] = {"jsonrpc": "2.0", "id": request_id, "method": method}
         if params is not None:
             message["params"] = params
