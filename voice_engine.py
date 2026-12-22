@@ -208,8 +208,17 @@ def style_context(content_type: str = "general", *, refresh_entries: bool = True
         lines.append("- بدايات متكررة: " + "، ".join(m["common_openers"]))
     conn = _conn()
     try:
-        ids = profile["sample_ids"][:MAX_EXEMPLARS]
-        ex = [conn.execute("SELECT text FROM oracle_voice_samples WHERE id=?", (i,)).fetchone() for i in ids]
+        # Verbatim quotes can leak: sent replies carry one contact's details, diary entries are private. Both shape the
+        # metrics, but a reply to a contact may only quote samples the owner added by hand.
+        allowed = ("owner_manual",) if content_type == "whatsapp_reply" else ("owner_manual", "owner_entry")
+        marks = ",".join("?" * len(allowed))
+        ex = []
+        for i in profile["sample_ids"]:
+            r = conn.execute(f"SELECT text FROM oracle_voice_samples WHERE id=? AND source IN ({marks})", (i, *allowed)).fetchone()
+            if r:
+                ex.append(r)
+            if len(ex) == MAX_EXEMPLARS:
+                break
     finally:
         conn.close()
     shown = [r["text"][:EXEMPLAR_CHARS] for r in ex if r]
