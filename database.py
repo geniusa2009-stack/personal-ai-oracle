@@ -487,6 +487,10 @@ def _migrate_whatsapp_hardening(conn) -> None:
                  "confidence REAL NOT NULL, priority INTEGER NOT NULL, due_at REAL NOT NULL DEFAULT 0, "
                  "status TEXT NOT NULL DEFAULT 'open', created_at REAL NOT NULL, updated_at REAL NOT NULL, "
                  "notified_at REAL NOT NULL DEFAULT 0)")
+    conn.execute("CREATE TABLE IF NOT EXISTS oracle_notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, dedup_key TEXT NOT NULL UNIQUE, "
+                 "kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', priority INTEGER NOT NULL, "
+                 "status TEXT NOT NULL, not_before REAL NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, "
+                 "attempted_at REAL NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_proactive_open ON oracle_proactive_items(status, priority, created_at)")
     conn.execute("CREATE TABLE IF NOT EXISTS oracle_worker_leases (name TEXT PRIMARY KEY, owner TEXT NOT NULL, "
                  "lease_expires REAL NOT NULL, heartbeat REAL NOT NULL, stats_json TEXT NOT NULL DEFAULT '{}')")
@@ -1278,7 +1282,7 @@ SENSITIVE_TABLES = [
     "oracle_workflow_checkpoints", "oracle_model_events", "wa_processed_messages",
     "oracle_channel_events", "oracle_channel_conversations", "oracle_wa_outbound", "oracle_channel_audit",
     "oracle_voice_samples", "oracle_voice_profiles", "oracle_media", "oracle_channel_contacts",
-    "oracle_writing_corrections", "oracle_proactive_items",
+    "oracle_writing_corrections", "oracle_proactive_items", "oracle_notifications",
 ]
 
 

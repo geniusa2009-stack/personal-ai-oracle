@@ -19,6 +19,8 @@ load_local_environment()
 
 import db
 import database
+import notifications
+import oracle_contracts
 import radar
 
 
@@ -32,6 +34,8 @@ def main():
     interval_hours = float(os.environ.get("SCAN_INTERVAL_HOURS", "12"))
     interval_seconds = max(60, int(interval_hours * 3600))
     log(f"🚀 worker بدأ | الفاصل الزمني: كل {interval_hours} ساعة | DB={db.DB_PATH}")
+
+    notifications.start_thread(scope=oracle_contracts.owner_scope())   # its own cadence, not the scan interval
 
     while True:
         try:

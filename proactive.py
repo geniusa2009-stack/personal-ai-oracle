@@ -22,7 +22,6 @@ import db
 
 UNANSWERED_HOURS = float(os.environ.get("ORACLE_UNANSWERED_HOURS", "4"))
 LOOKBACK_DAYS = 14
-DAILY_NOTIFY_CAP = int(os.environ.get("ORACLE_NOTIFY_PER_DAY", "10"))
 
 _COMMIT = re.compile(r"\b(i['’]?ll|i will|i['’]m going to|will send|let me get back)\b|"
                      r"(?<![\u0621-\u064A])(هبعت|هبعتلك|هبعتهولك|هكلمك|هرد عليك|هجيلك|هعمل|هخلص|هشوف|هأكد|هاكد|سأرسل|سوف)", re.I)
@@ -137,37 +136,6 @@ def open_items(limit: int = 50, *, account: str | None = None) -> list[dict[str,
         rows = [dict(r) for r in conn.execute(q + " ORDER BY priority, created_at DESC LIMIT ?", (*args, limit))]
         for r in rows:
             r["excerpt"] = _excerpt(conn, r)
-        return rows
-    finally:
-        conn.close()
-
-
-def _quiet(now: float, window: str) -> bool:
-    """``HH:MM-HH:MM`` local, half-open, may wrap midnight; malformed means no quiet hours."""
-    m = re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)", window.strip())
-    if not m:
-        return False
-    start, end = int(m[1]) * 60 + int(m[2]), int(m[3]) * 60 + int(m[4])
-    t = datetime.fromtimestamp(now)
-    cur = t.hour * 60 + t.minute
-    return start <= cur < end if start <= end else (cur >= start or cur < end)
-
-
-def take_notifications(now: float | None = None) -> list[dict[str, Any]]:
-    """Items to announce now: none in quiet hours (ORACLE_QUIET_HOURS), at most DAILY_NOTIFY_CAP per 24h, each once.
-    This only selects and marks them; Oracle has no push channel here, the caller displays them."""
-    now = time.time() if now is None else now
-    if _quiet(now, os.environ.get("ORACLE_QUIET_HOURS", "23:00-08:00")):
-        return []
-    conn = _conn()
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        used = conn.execute("SELECT COUNT(*) FROM oracle_proactive_items WHERE notified_at>?", (now - 86400,)).fetchone()[0]
-        rows = [dict(r) for r in conn.execute(
-            "SELECT * FROM oracle_proactive_items WHERE status='open' AND notified_at=0 ORDER BY priority, created_at LIMIT ?",
-            (max(0, DAILY_NOTIFY_CAP - used),))]
-        conn.executemany("UPDATE oracle_proactive_items SET notified_at=? WHERE id=?", [(now, r["id"]) for r in rows])
-        conn.commit()
         return rows
     finally:
         conn.close()

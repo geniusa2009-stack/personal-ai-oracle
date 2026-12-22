@@ -15,6 +15,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+import notifications
 import oracle_contracts as contracts
 
 PORT = int(os.environ.get("ORACLE_CONTROL_CENTER_PORT", "8765"))
@@ -52,6 +53,17 @@ class Action(BaseModel):
     shown_text: str | None = Field(default=None, max_length=4096)
 
 
+class Preferences(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
+    quiet_hours: str = Field(max_length=11)
+    daily_briefing: str = Field(max_length=5)
+    weekly_briefing_day: int
+    daily_cap: int
+    show_details: bool
+    language: str = Field(max_length=2)
+
+
 def create_app(token: str | None = None) -> FastAPI:
     token = token or owner_token()
     app = FastAPI(title="Oracle Control Center", docs_url=None, redoc_url=None, openapi_url=None)
@@ -85,6 +97,17 @@ def create_app(token: str | None = None) -> FastAPI:
     def system():
         return contracts.system()
 
+    @app.get("/api/preferences", dependencies=api)
+    def preferences():
+        return notifications.preferences()
+
+    @app.post("/api/preferences", dependencies=api)
+    def save_preferences(body: Preferences):
+        try:
+            return notifications.set_preferences(body.model_dump(), owner_authorized=True)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
+
     @app.get("/api/{workspace}", dependencies=api)
     def listing(workspace: str):
         try:
@@ -115,5 +138,6 @@ def create_app(token: str | None = None) -> FastAPI:
 if __name__ == "__main__":
     import uvicorn
     app = create_app()
+    notifications.start_thread(scope=contracts.owner_scope())
     print(f"Oracle Control Center: http://127.0.0.1:{PORT}\nOwner token file: {token_path()}")
     uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")

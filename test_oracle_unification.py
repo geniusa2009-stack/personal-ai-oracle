@@ -200,18 +200,6 @@ def test_unresolved_sends_and_overdue_promises_are_raised_and_cleared(rt):
     assert [i["kind"] for i in proactive.open_items() if i["priority"] == 1] == ["overdue_promise"]
 
 
-def test_quiet_hours_daily_cap_and_once_only(monkeypatch):
-    for n in range(4):
-        database.add_promise("p", f"promise {n}", "2000-01-01")
-    noon = time.mktime((2030, 1, 1, 12, 0, 0, 0, 0, -1))
-    proactive.scan(noon)
-    monkeypatch.setenv("ORACLE_QUIET_HOURS", "22:00-08:00")
-    monkeypatch.setattr(proactive, "DAILY_NOTIFY_CAP", 3)
-    assert proactive.take_notifications(noon + 11 * HOUR) == []               # 23:00
-    assert len(proactive.take_notifications(noon)) == 3 and proactive.take_notifications(noon) == []
-    assert len(proactive.take_notifications(noon + 25 * HOUR)) == 1           # the cap is per 24h
-
-
 def test_owner_is_required_to_resolve_and_only_commitments_confirm():
     database.add_promise("p", "old", "2000-01-01")
     proactive.scan()

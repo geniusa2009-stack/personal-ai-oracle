@@ -8,7 +8,11 @@ const T = {
     mark_sent:"It was sent", mark_not_sent:"It was not sent", approve_send:"Approve and send", confidence:"confidence",
     commitment_candidate:"Possible commitment (not confirmed)", unanswered:"Unanswered message",
     overdue_promise:"Overdue commitment", unresolved_send:"Send with unknown outcome", chain_ok:"Audit chain verified",
-    chain_bad:"Audit chain FAILED verification", capabilities:"Capabilities", transports:"Transports", failed:"Not done" },
+    chain_bad:"Audit chain FAILED verification", capabilities:"Capabilities", transports:"Transports", failed:"Not done",
+    notifications:"Reminders", reminders:"Reminders", snooze_hour:"In an hour", snooze_tomorrow:"Tomorrow 9:00", dismiss:"Dismiss",
+    preferences:"Notification settings", snoozed:"snoozed until", enabled:"Show Mac notifications", quiet_hours:"Quiet hours (HH:MM-HH:MM, empty = none)",
+    daily_briefing:"Daily briefing time (empty = off)", weekly_briefing_day:"Weekly briefing day", off:"Off", daily_cap:"Most notifications per day",
+    show_details:"Include message text in notifications (visible on the lock screen)", language:"Notification language", save:"Save" },
   ar: { overview:"اليوم", approvals:"الموافقات", commitments:"الالتزامات", tasks:"المهام", audit:"السجل", system:"النظام",
     scan:"افحص الآن", lang:"English", theme:"المظهر", skip:"انتقل للمحتوى", token:"رمز المالك", signin:"دخول",
     sends:"رسائل بانتظار موافقتك", items:"محتاج انتباهك", promises:"التزامات مؤكدة", empty:"لا يوجد شيء.",
@@ -16,9 +20,13 @@ const T = {
     mark_sent:"اتبعتت", mark_not_sent:"ما اتبعتتش", approve_send:"وافق وأرسل", confidence:"الثقة",
     commitment_candidate:"التزام محتمل (غير مؤكد)", unanswered:"رسالة بدون رد",
     overdue_promise:"التزام متأخر", unresolved_send:"إرسال نتيجته غير معروفة", chain_ok:"سلسلة السجل سليمة",
-    chain_bad:"سلسلة السجل فشلت في التحقق", capabilities:"القدرات", transports:"قنوات الإرسال", failed:"لم يتم" },
+    chain_bad:"سلسلة السجل فشلت في التحقق", capabilities:"القدرات", transports:"قنوات الإرسال", failed:"لم يتم",
+    notifications:"التذكيرات", reminders:"التذكيرات", snooze_hour:"بعد ساعة", snooze_tomorrow:"بكرة ٩ الصبح", dismiss:"تجاهل",
+    preferences:"إعدادات الإشعارات", snoozed:"مؤجل لحد", enabled:"اعرض إشعارات الماك", quiet_hours:"ساعات الهدوء (HH:MM-HH:MM، فاضي = بدون)",
+    daily_briefing:"وقت ملخص اليوم (فاضي = مقفول)", weekly_briefing_day:"يوم ملخص الأسبوع", off:"مقفول", daily_cap:"أقصى عدد إشعارات في اليوم",
+    show_details:"اعرض نص الرسائل في الإشعار (هيظهر على شاشة القفل)", language:"لغة الإشعارات", save:"حفظ" },
 };
-const VIEWS = ["overview", "approvals", "commitments", "tasks", "audit", "system"];
+const VIEWS = ["overview", "notifications", "approvals", "commitments", "tasks", "audit", "system"];
 let lang = localStorage.getItem("lang") === "ar" ? "ar" : "en";
 let token = sessionStorage.getItem("token") || "";
 let view = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "overview";
@@ -58,7 +66,8 @@ function card(item) {
   const title = item.kind === "item" ? t(item.title) : item.title;
   const meta = [item.status, when(item.created_at), item.source,
     item.confidence === null ? "" : `${t("confidence")} ${Math.round(item.confidence * 100)}%`,
-    item.data.due_at ? "⏰ " + when(item.data.due_at) : item.data.due || ""].filter(Boolean).join(" · ");
+    item.data.due_at ? "⏰ " + when(item.data.due_at) : item.data.due || "",
+    item.data.not_before > Date.now() / 1000 ? `${t("snoozed")} ${when(item.data.not_before)}` : ""].filter(Boolean).join(" · ");
   const box = el("article", { class: "card" }, el("strong", { dir: "auto" }, title), el("div", { class: "meta", dir: "auto" }, meta));
   let editor = null;
   if (item.kind === "send" && item.actions.includes("approve")) {
@@ -78,6 +87,33 @@ const table = (rows, cols) => rows.length ? el("table", {},
   el("tbody", {}, ...rows.map((r) => el("tr", {}, ...cols.map((c) =>
     el("td", { dir: "auto" }, ["ts", "created_at"].includes(c) ? when(r[c]) : String(r[c] ?? ""))))))) : el("p", { class: "meta" }, t("empty"));
 
+// Monday=0 as on the server; 1 January 2024 was a Monday.
+const dayName = (d) => new Date(2024, 0, 1 + d).toLocaleDateString(lang === "ar" ? "ar-EG" : "en-GB", { weekday: "long" });
+
+function preferenceForm(prefs) {
+  const check = (key) => { const i = el("input", { type: "checkbox", name: key }); i.checked = prefs[key];
+    return el("label", { class: "check" }, i, t(key)); };
+  const text = (key, type) => { const i = el("input", { type, name: key }); i.value = prefs[key]; return el("label", {}, t(key), i); };
+  const pick = (key, options) => { const s = el("select", { name: key }, ...options.map(([v, label]) => el("option", { value: String(v) }, label)));
+    s.value = String(prefs[key]); return el("label", {}, t(key), s); };
+  const form = el("form", { class: "card prefs" }, el("h2", {}, t("preferences")), check("enabled"), text("quiet_hours", "text"),
+    text("daily_briefing", "text"), pick("weekly_briefing_day", [[-1, t("off")], ...[0, 1, 2, 3, 4, 5, 6].map((d) => [d, dayName(d)])]),
+    text("daily_cap", "number"), pick("language", [["en", "English"], ["ar", "العربية"]]), check("show_details"),
+    el("button", { type: "submit" }, t("save")));
+  form.addEventListener("input", () => { form.dataset.dirty = "1"; });
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = form.elements;
+    try {
+      await api("preferences", { enabled: f.enabled.checked, quiet_hours: f.quiet_hours.value.trim(),
+        daily_briefing: f.daily_briefing.value.trim(), weekly_briefing_day: Number(f.weekly_briefing_day.value),
+        daily_cap: Number(f.daily_cap.value), language: f.language.value, show_details: f.show_details.checked });
+      $("#notice").textContent = `${t("done")} ✓`; render(true);
+    } catch (err) { $("#notice").textContent = `${t("failed")}: ${err.message}`; }
+  });
+  return form;
+}
+
 async function content() {
   const data = await api(view);
   if (view === "overview") {
@@ -93,7 +129,9 @@ async function content() {
   if (view === "system") return { data, nodes: [el("h2", {}, t("capabilities")),
     table(data.capabilities, ["name", "status", "health", "note"]), el("h2", {}, t("transports")),
     table(data.transports, data.transports.length ? Object.keys(data.transports[0]) : [])] };
-  return { data, nodes: Object.entries(data).flatMap(([name, items]) => section(name, items)) };
+  const nodes = Object.entries(data).flatMap(([name, items]) => section(name, items));
+  if (view === "notifications") { data.prefs = await api("preferences"); nodes.push(preferenceForm(data.prefs)); }
+  return { data, nodes };
 }
 
 async function render(force) {
@@ -110,6 +148,7 @@ async function render(force) {
   // A background refresh must never throw away a reply the owner is in the middle of editing.
   if (!force && [...main.querySelectorAll("textarea")].some((a) => a.value !== a.defaultValue && a.value !== a.dataset.original)) return;
   if (!force && document.activeElement && document.activeElement.tagName === "TEXTAREA") return;
+  if (!force && main.querySelector("form[data-dirty]")) return;
   const wanted = view;
   try {
     const { data, nodes } = await content();

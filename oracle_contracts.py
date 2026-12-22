@@ -9,6 +9,7 @@ can never disagree with the first.
     approval    execution_policy     (tool execution approvals)
     item        proactive            (commitment candidates, unanswered, overdue)
     task        durable_tasks
+    notification  notifications
     promise     database.promises    (confirmed commitments)
     audit       capability_gateway, channel_layer
     capability  integrations
@@ -27,10 +28,11 @@ import db
 import durable_tasks
 import execution_policy
 import integrations
+import notifications
 import proactive
 import whatsapp_agent
 
-WORKSPACES = ("overview", "approvals", "commitments", "tasks", "audit", "system")
+WORKSPACES = ("overview", "notifications", "approvals", "commitments", "tasks", "audit", "system")
 
 
 def owner_scope() -> str:
@@ -105,6 +107,13 @@ def tasks() -> list[Item]:
             for t in durable_tasks.list_tasks(owner_scope(), limit=100)]
 
 
+def reminders() -> list[Item]:
+    return [Item("notification", str(n["id"]), n["title"], n["status"], detail=n["body"], created_at=n["created_at"],
+                 actions=() if n["status"] == "sending" else ("snooze_hour", "snooze_tomorrow", "dismiss"),
+                 data={"not_before": n["not_before"], "attempts": n["attempts"]})
+            for n in notifications.listing(50)]
+
+
 def overview() -> dict[str, Any]:
     _ready()
     counts = {"sends": len(sends()), "approvals": len(approvals()), "items": len(commitments()),
@@ -129,7 +138,8 @@ def listing(workspace: str) -> dict[str, Any]:
     _ready()
     sources = {"approvals": {"sends": sends, "approvals": approvals},
                "commitments": {"items": commitments, "promises": promises},
-               "tasks": {"tasks": tasks}}
+               "tasks": {"tasks": tasks},
+               "notifications": {"reminders": reminders}}
     if workspace not in sources:
         raise ContractError("unknown workspace")
     return {name: [asdict(i) for i in fn()] for name, fn in sources[workspace].items()}
@@ -137,13 +147,16 @@ def listing(workspace: str) -> dict[str, Any]:
 
 def scan() -> dict[str, int]:
     _ready()
-    return proactive.scan()
+    out = proactive.scan()
+    notifications.collect(scope=owner_scope())      # refresh the list; delivery happens in the background loop
+    return out
 
 
 def act(kind: str, item_id: str, action: str, *, text: str | None = None, shown_text: str | None = None) -> dict[str, Any]:
     """Run one owner action through its authority. The caller must already have authenticated the owner."""
     _ready()
-    current = {"send": sends, "approval": approvals, "item": commitments, "promise": promises, "task": tasks}
+    current = {"send": sends, "approval": approvals, "item": commitments, "promise": promises, "task": tasks,
+               "notification": reminders}
     if kind not in current:
         raise ContractError("unknown item kind")
     item = next((i for i in current[kind]() if i.id == item_id), None)
@@ -157,6 +170,9 @@ def act(kind: str, item_id: str, action: str, *, text: str | None = None, shown_
         channel_layer.resolve_unknown(int(item_id), "sent" if action == "mark_sent" else "not_sent", owner_authorized=True,
                                       transport=item.data["transport"], account=item.data["account"],
                                       recipient=item.data["recipient"])
+        return {"ok": True}
+    if kind == "notification":
+        notifications.act(int(item_id), action, owner_authorized=True)
         return {"ok": True}
     if kind == "approval":
         ok = execution_policy.decide_approval(item_id, scope=owner_scope(), approve=action == "approve")

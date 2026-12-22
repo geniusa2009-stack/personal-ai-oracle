@@ -47,6 +47,24 @@ being edited. No build step and no third-party browser code.
 The directive names shadcn/ui, TanStack Query and Cytoscape.js. None is used: the first two need a Node build and React
 for six list views. Revisit when a workspace needs them (Cytoscape for the knowledge graph).
 
+## Phase 3: proactive notifications (partial)
+
+`notifications.py` is the one notification authority. Detection stays with `proactive`, `execution_policy`,
+`channel_layer`, `durable_tasks` and promises; it keeps one `oracle_notifications` row per subject.
+
+- States: pending, sending, sent, failed (up to 3 attempts), uncertain (never retried by itself), cancelled, dismissed.
+- "sent" means macOS accepted the request. Focus or system settings can still hide it.
+- Off until the owner enables it in the Control Center under Reminders. Also set there: quiet hours (deferred, not
+  dropped), daily and weekly briefing times, a rolling 24-hour cap, language, and whether message text may appear.
+- Delivered by `worker.py` (the process `local_runtime.py` supervises) and by `control_center.py` while either runs.
+  Running both is safe. If neither runs, nothing is delivered.
+- Snooze and dismiss change the reminder only, never the thing it is about.
+
+It replaces `proactive.take_notifications`, which marked items and delivered nothing. APScheduler was not needed: one
+60-second loop and stored due times cover this. Mobile delivery (for example ntfy) is not built: it needs a server and
+credentials the owner has to choose. No automated test shows a notification; delivery was checked once by hand, where
+`osascript` accepted it.
+
 ## Capability matrix
 
 Status words: **tested** = automated tests with fakes; **browser** = also exercised by hand in a browser with a fake
@@ -56,10 +74,11 @@ transport. Nothing here is externally verified or production qualified. Versions
 |---|---|---|---|---|---|---|---|
 | Approve and send replies | `channel_layer` | Yeoman idea (MIT), reimplemented | working | Control Center, Streamlit | at-most-once, account-bound | tested, browser | never tried against Meta |
 | Tool approvals | `execution_policy` | none | working | Control Center | one-time, scoped, expiring | tested | the preview is shown raw |
-| Commitments and follow-ups | `proactive` | Memo, Sentient ideas | working | Control Center | inferred is never confirmed | tested, browser | phrase heuristic; no push delivery |
+| Commitments and follow-ups | `proactive` | Memo, Sentient ideas | working | Control Center | inferred is never confirmed | tested, browser | phrase heuristic |
 | Tasks: list, cancel | `durable_tasks` | none | working | Control Center | owner scope | tested | a running task cannot be cancelled |
 | Audit view | `capability_gateway`, `channel_layer` | none | working | Control Center | hash chain checked | tested, browser | channel audit is not hash-chained |
-| Proactive scheduling, briefings by push | partial | APScheduler, ntfy not integrated | partial | none | | | no notification delivery |
+| Mac notifications, briefings, snooze, quiet hours | `notifications` | none added; APScheduler, ntfy not used | working | Control Center | off by default, no message text by default, no shell | tested, browser; Mac delivery once by hand | no mobile push; no click-through from a notification; needs a running process |
+| Commitment and deadline discovery from incoming messages | none | | missing | none | | | only replies the owner sent are scanned |
 | Voice (speech in and out) | none | not evaluated | missing | none | | | all of Phase 4 |
 | MCP manager | `peekaboo_mcp` only, one fixed server | MCP SDK not evaluated | missing | none | | | all of Phase 5 |
 | Learning and evaluation | owner-edit samples only | not evaluated | partial | none | | | all of Phase 6 |
@@ -74,5 +93,5 @@ study is in `license-and-dependency-audit.md`. No dependency was added.
 
 ## Scenarios from the directive
 
-1 (message to confirmed commitment): tested, without a push reminder. 8 (restart without duplicate actions): covered for
+1 (message to confirmed commitment to reminder): covered by tests in two parts, with fake delivery. 8 (restart without duplicate actions): covered for
 tasks and sends by existing tests, not end to end. 2 to 7: not met.

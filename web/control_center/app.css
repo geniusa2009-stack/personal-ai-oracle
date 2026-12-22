@@ -21,5 +21,9 @@ textarea, input { width:100%; font:inherit; color:inherit; background:var(--bg);
 .counts b { display:block; font-size:28px; }
 table { width:100%; border-collapse:collapse; font-size:13px; }
 th, td { text-align:start; padding:4px 6px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+.prefs label { display:block; margin:8px 0; }
+.prefs input:not([type="checkbox"]), .prefs select { display:block; width:100%; max-width:320px; }
+label.check input { width:auto; margin-inline-end:8px; }
+select { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:6px; }
 .skip { position:absolute; inset-inline-start:-999px; }
 .skip:focus { inset-inline-start:8px; }

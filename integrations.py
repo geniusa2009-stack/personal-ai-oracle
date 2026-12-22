@@ -32,7 +32,7 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability("learn_from_owner_edits", _MEMO, "implemented", "channel_layer:revise_draft"),
     Capability("follow_up_radar", _MEMO, "implemented", "proactive:scan"),
     Capability("daily_briefing", f"{_MEMO}; {_SENT}", "implemented", "proactive:daily_briefing"),
-    Capability("quiet_hours_and_caps", _MIRA, "implemented", "proactive:take_notifications", note="no push channel"),
+    Capability("quiet_hours_and_caps", _MIRA, "implemented", "notifications:tick", note="Mac notifications; no mobile push"),
     Capability("conversation_recall", _GOTO, "implemented", "channel_layer:search_history", "channel.search"),
     Capability("contact_scoped_memory", _SENT, "implemented", "channel_layer:contact_context", "channel.recall"),
     Capability("channel_adapters", f"{_MIRA}; {_GOTO}", "partial", "channel_layer:get_transport",
