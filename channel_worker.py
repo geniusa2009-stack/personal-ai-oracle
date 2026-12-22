@@ -25,6 +25,7 @@ import argparse
 import json
 import logging
 import os
+import signal
 import threading
 import time
 import uuid
@@ -79,8 +80,11 @@ class RecoveryWorker:
         if not self.acquire():
             return {"skipped": "another_worker_active"}
         import whatsapp_agent
-        events = whatsapp_agent.retry_pending_events(self.batch)
-        outbound = channel_layer.recover_outbound(limit=self.batch)
+        def owns() -> bool:                      # renew before every item; stop on shutdown or lost worker lease
+            return not self._stop.is_set() and self.acquire()
+        events = whatsapp_agent.retry_pending_events(self.batch, should_continue=owns)
+        outbound = (channel_layer.recover_outbound(limit=self.batch, should_continue=owns) if owns()
+                    else {"escalated": 0, "resumed": 0, "approved_seen": 0})
         stats = {"events_processed": len(events), **outbound, "at": time.time()}
         conn = database.get_conn()
         try:
@@ -110,6 +114,7 @@ class RecoveryWorker:
             except Exception as exc:                          # never die silently, never log content
                 log.error("recovery pass failed: %s", type(exc).__name__)
             self._stop.wait(self.interval)
+        self.release()
 
     def stop(self, timeout: float = 10.0) -> None:
         """Graceful: finish the current pass, then release the lease."""
@@ -117,12 +122,16 @@ class RecoveryWorker:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout)
+            if self._thread.is_alive():          # still inside an item: keep the lease; the thread releases it on exit
+                log.warning("worker still finishing its current item")
+                return
         self.release()
         with _PROCESS_LOCK:
             if _ACTIVE is self:
                 _ACTIVE = None
 
     def status(self) -> dict:
+        database.init_database()
         conn = database.get_conn()
         try:
             lease = conn.execute("SELECT * FROM oracle_worker_leases WHERE name=?", (NAME,)).fetchone()
@@ -145,6 +154,7 @@ if __name__ == "__main__":
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     w = RecoveryWorker(interval=args.interval, batch=args.batch)
+    signal.signal(signal.SIGTERM, lambda *_: w._stop.set())      # finish the current item, release the lease, exit
     if args.once or not args.loop:
         print(json.dumps(w.tick()))
         w.release()

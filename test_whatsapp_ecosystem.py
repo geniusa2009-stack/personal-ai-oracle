@@ -221,8 +221,8 @@ def test_unknown_outcome_is_never_auto_resent_and_needs_owner(fake, reply):
     assert whatsapp_agent.approve_and_send(d["id"])["error"] == "draft_not_pending"
     assert len(fake.sent) == 1
     with pytest.raises(cl.ChannelError):
-        cl.resolve_unknown(d["id"], "not_sent")                       # not the owner
-    cl.resolve_unknown(d["id"], "not_sent", owner_authorized=True)
+        cl.resolve_unknown(d["id"], "not_sent", transport="meta_cloud", account="acct", recipient=d["wa_id"])   # not the owner
+    cl.resolve_unknown(d["id"], "not_sent", transport="meta_cloud", account="acct", recipient=d["wa_id"], owner_authorized=True)
     assert db.list_wa_messages(status="failed")
 
 

@@ -48,6 +48,12 @@ A pass: reprocesses retryable/expired-lease inbound events, escalates stuck `sen
 drafts that never reached `sending`. It never retries `unknown`/`needs_owner_resolution`. `RecoveryWorker().status()` and `channel_layer.outbound_status()` /
 `list_events()` show counts and states without message content. Until a worker runs, nothing recovers by itself, except that Meta's redelivery after a 503
 re-claims retryable events.
-* Owner must act on `unknown` / `needs_owner_resolution`: check the phone, then `channel_layer.resolve_unknown(id, "sent"|"not_sent", owner_authorized=True)`.
+* Owner must act on `unknown` / `needs_owner_resolution`: check the phone, then `channel_layer.resolve_unknown(id, "sent"|"not_sent", transport=..., account=..., recipient=..., owner_authorized=True)`
+  (all four identifiers must match; `outbound_status()` shows transport and account, the stored draft shows the recipient).
 * Agents need `channel.account.<transport>.<account>` in their capabilities to draft/recall for that account (wildcards do not grant it).
 * Test sessions are redirected to a temporary database by `conftest.py` and fail if the real `~/.personal_ai_oracle/oracle.db` changes.
+* A worker renews its lease before every item and stops if it lost it; SIGTERM finishes the current item and releases the lease.
+  Bridge transports are registered in the app process, so the standalone worker cannot send approved bridge drafts (they stay `approved` until expiry).
+* Contact notes/relationship used in prompts are per account: `channel_layer.set_contact_profile(transport, account, peer, owner_authorized=True, ...)`.
+  The older sender-keyed `contacts` row (edited in the app UI) applies **only** to the Meta account in `WA_PHONE_NUMBER_ID`.
+* Events that die on their last attempt are dead-lettered by the next worker pass; unreadable stored events are dead-lettered as `corrupt_event`.

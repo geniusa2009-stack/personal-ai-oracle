@@ -476,6 +476,9 @@ def _migrate_whatsapp_hardening(conn) -> None:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
     # PR #29 named the uncertain outbound state 'send_unknown'; it is now 'needs_owner_resolution' (same meaning, owner resolves).
     conn.execute("UPDATE oracle_wa_outbound SET status='needs_owner_resolution' WHERE status='send_unknown'")
+    conn.execute("CREATE TABLE IF NOT EXISTS oracle_channel_contacts (transport TEXT NOT NULL, account TEXT NOT NULL, "
+                 "peer_id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', relationship TEXT NOT NULL DEFAULT '', "
+                 "notes TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL DEFAULT 0, PRIMARY KEY(transport, account, peer_id))")
     conn.execute("CREATE TABLE IF NOT EXISTS oracle_worker_leases (name TEXT PRIMARY KEY, owner TEXT NOT NULL, "
                  "lease_expires REAL NOT NULL, heartbeat REAL NOT NULL, stats_json TEXT NOT NULL DEFAULT '{}')")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_outbound_status ON oracle_wa_outbound(status, sending_started_at)")
@@ -492,16 +495,18 @@ def _migrate_whatsapp_hardening(conn) -> None:
 # whatsapp_chats — ذاكرة المحادثات
 # --------------------------------------------------------------------------
 def save_chat(sender: str, incoming_message: str, smart_reply: str, conversation_id: str = "",
-              source_event_id: str = "") -> int:
+              source_event_id: str = "", claim: tuple = None) -> int:
     """Save one exchange. With ``source_event_id`` the write is idempotent (a retried event cannot duplicate history)."""
     init_database()
     conn = get_conn()
-    cur = conn.execute(
-        "INSERT OR IGNORE INTO whatsapp_chats(sender, incoming_message, smart_reply, timestamp, conversation_id, source_event_id) "
-        "VALUES(?,?,?,?,?,?)",
-        (sender, incoming_message, smart_reply,
-         datetime.now().isoformat(timespec="seconds"), conversation_id, source_event_id),
-    )
+    sql = ("INSERT OR IGNORE INTO whatsapp_chats(sender, incoming_message, smart_reply, timestamp, conversation_id, source_event_id) "
+           "SELECT ?,?,?,?,?,?")
+    args = [sender, incoming_message, smart_reply, datetime.now().isoformat(timespec="seconds"), conversation_id, source_event_id]
+    if claim is not None:      # (event_id, claim_token): the row is written only while that claim is live, in one statement
+        sql += (" WHERE EXISTS(SELECT 1 FROM oracle_channel_events WHERE event_id=? AND claim_token=? AND claim_token<>'' "
+                "AND processing_state IN ('claimed','processing') AND lease_expires>?)")
+        args += [claim[0], claim[1], datetime.now().timestamp()]
+    cur = conn.execute(sql, args)
     conn.commit()
     rid = cur.lastrowid
     conn.close()
@@ -1263,7 +1268,7 @@ SENSITIVE_TABLES = [
     "oracle_workflow_steps", "oracle_workflow_runs", "oracle_execution_approvals",
     "oracle_workflow_checkpoints", "oracle_model_events", "wa_processed_messages",
     "oracle_channel_events", "oracle_channel_conversations", "oracle_wa_outbound", "oracle_channel_audit",
-    "oracle_voice_samples", "oracle_voice_profiles", "oracle_media",
+    "oracle_voice_samples", "oracle_voice_profiles", "oracle_media", "oracle_channel_contacts",
 ]
 
 

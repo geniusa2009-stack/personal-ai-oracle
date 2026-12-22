@@ -18,6 +18,7 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -34,10 +35,20 @@ UNKNOWN_ACCOUNTS = frozenset({"", "default", "unknown", "legacy"})   # identitie
 MAX_ATTEMPTS = int(os.environ.get("WA_EVENT_MAX_ATTEMPTS", "3"))
 LEASE_SECONDS = int(os.environ.get("WA_EVENT_LEASE_SECONDS", "120"))
 CONVERSATION_KINDS = ("individual", "group", "business", "unknown", "system")
+_ACCOUNT_RE = re.compile(r"[A-Za-z0-9_.+@-]{1,64}")        # no ':' so conversation ids stay unambiguous
+
+
+def known_account(account: Any) -> bool:
+    """A real, well-formed account identity. Anything else never authorizes, sends or owns a transport."""
+    return isinstance(account, str) and bool(_ACCOUNT_RE.fullmatch(account)) and account.lower() not in UNKNOWN_ACCOUNTS
 
 
 class ChannelError(RuntimeError):
     pass
+
+
+class LostLease(ChannelError):
+    """This worker no longer owns the event's claim; it must stop without writing anything."""
 
 
 def _now() -> float:
@@ -148,6 +159,8 @@ def _classify_http(status: int, headers: dict | None = None) -> SendResult | Non
         return SendResult("rejected", error_class="client_error")
     if status >= 500:
         return SendResult("unknown", error_class="server_error")   # WhatsApp may have accepted the message
+    if not 200 <= status < 300:
+        return SendResult("unknown", error_class="unexpected_status")   # only 2xx is success
     return None
 
 
@@ -164,7 +177,7 @@ class MetaCloudTransport(Transport):
     def send_text(self, recipient: str, body: str) -> SendResult:
         import requests
         token = os.environ.get(f"WA_ACCESS_TOKEN__{self.account}", "") or os.environ.get("WA_ACCESS_TOKEN", "")
-        phone_id = self.account if self.account not in UNKNOWN_ACCOUNTS else ""
+        phone_id = self.account if known_account(self.account) else ""
         if not token or not phone_id:
             return SendResult("unavailable", error_class="not_configured")
         wait = self._limiter.acquire()
@@ -174,7 +187,7 @@ class MetaCloudTransport(Transport):
         payload = {"messaging_product": "whatsapp", "to": recipient, "type": "text", "text": {"body": body}}
         try:
             r = requests.post(url, headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-                              data=json.dumps(payload), timeout=(5, 25))
+                              data=json.dumps(payload), timeout=(5, 25), allow_redirects=False)
         except requests.exceptions.ConnectTimeout:
             return SendResult("unavailable", error_class="connect_timeout")   # nothing reached WhatsApp
         except requests.exceptions.RequestException:
@@ -198,7 +211,7 @@ class BridgeTransport(Transport):
     name = "linked_device_bridge"
 
     def __init__(self, base_url: str, secret: str, account: str, capabilities: frozenset | None = None) -> None:
-        if account in UNKNOWN_ACCOUNTS:
+        if not known_account(account):
             raise ChannelError("a bridge transport needs an explicit account identity")
         host = urlparse(base_url).hostname or ""
         try:
@@ -224,7 +237,7 @@ class BridgeTransport(Transport):
             return SendResult("rejected", error_class="rate_limited", retry_after=wait)
         raw = json.dumps({"to": recipient, "text": body}).encode()
         try:
-            r = requests.post(f"{self.base_url}/send", data=raw, timeout=(3, 20),
+            r = requests.post(f"{self.base_url}/send", data=raw, timeout=(3, 20), allow_redirects=False,
                               headers={"Content-Type": "application/json", "X-Oracle-Bridge-Signature": self.sign(raw)})
         except requests.exceptions.ConnectionError as exc:
             if "refused" in str(exc).lower():
@@ -252,7 +265,7 @@ def register_transport(t: Transport) -> None:
 def get_transport(name: str, account: str | None = None) -> Transport:
     """Exact lookup. With an account there is NO fallback to another account. Without one, it must be unambiguous."""
     if name == "meta_cloud" and account and f"meta_cloud:{account}" not in _TRANSPORTS \
-            and account == os.environ.get("WA_PHONE_NUMBER_ID", "") and account not in UNKNOWN_ACCOUNTS:
+            and account == os.environ.get("WA_PHONE_NUMBER_ID", "") and known_account(account):
         register_transport(MetaCloudTransport(account))
     if name == "meta_cloud" and account is None and not any(k.startswith("meta_cloud:") for k in _TRANSPORTS):
         register_transport(MetaCloudTransport())
@@ -291,6 +304,8 @@ def normalize_meta_payload(payload: dict, account: str | None = None) -> list[Ch
         for change in _list(_dict(entry).get("changes")):
             value = _dict(_dict(change).get("value"))
             acct = account or _dict(value.get("metadata")).get("phone_number_id") or "unknown"
+            if not known_account(str(acct)):
+                acct = "unknown"
             names = {c.get("wa_id"): _dict(c.get("profile")).get("name") for c in _list(value.get("contacts")) if isinstance(c, dict)}
             for msg in _list(value.get("messages")):
                 if not isinstance(msg, dict) or not msg.get("id"):
@@ -326,7 +341,7 @@ def normalize_meta_payload(payload: dict, account: str | None = None) -> list[Ch
 
 def normalize_bridge_event(payload: dict, account: str) -> list[ChannelEvent]:
     """Oracle's bridge contract: {event:'message', id, chat_id, sender_id, is_group, type, text, timestamp, media?}."""
-    if account in UNKNOWN_ACCOUNTS:
+    if not known_account(account):
         raise ChannelError("bridge events need an explicit account identity")
     if not isinstance(payload, dict) or payload.get("event") != "message" or not payload.get("id"):
         return []
@@ -450,8 +465,8 @@ def ingest(ev: ChannelEvent, *, display_name: str = "") -> dict[str, Any]:
             "kind": ev.kind, "token": r.get("token", "")}
 
 
-def set_event_state(event_id: str, state: str, *, token: str | None = None, error: str = "", retry_in: float = 0.0) -> bool:
-    """Update an event. With ``token`` the write is fenced: it applies only while that claim token still owns the event,
+def set_event_state(event_id: str, state: str, *, token: str, error: str = "", retry_in: float = 0.0) -> bool:
+    """Update an event. The write is fenced by the mandatory ``token``: it applies only while that claim owns the event,
     so a worker whose lease expired (and was re-claimed) can never overwrite the newer worker's state. Returns applied?"""
     if state not in ("processing", "processed", "retryable", "failed", "dead_letter"):
         raise ChannelError("invalid event state")
@@ -461,9 +476,8 @@ def set_event_state(event_id: str, state: str, *, token: str | None = None, erro
         sql = ("UPDATE oracle_channel_events SET processing_state=?, last_error=?, not_before=?, "
                "lease_expires=CASE WHEN ?='processing' THEN ? ELSE 0 END, updated_at=? WHERE event_id=?")
         args: list[Any] = [state, error[:200], now + retry_in if state == "retryable" else 0, state, now + LEASE_SECONDS, now, event_id]
-        if token is not None:
-            sql += " AND claim_token=? AND processing_state IN ('claimed','processing')"
-            args.append(token)
+        sql += " AND claim_token=? AND claim_token<>'' AND processing_state IN ('claimed','processing')"
+        args.append(token)
         cur = conn.execute(sql, args)
         conn.commit()
         return cur.rowcount == 1
@@ -485,7 +499,7 @@ def renew_lease(event_id: str, token: str) -> bool:
         conn.close()
 
 
-def fail_event(event_id: str, error_class: str, *, retryable: bool = True, token: str | None = None) -> str:
+def fail_event(event_id: str, error_class: str, *, token: str, retryable: bool = True) -> str:
     """Record a failure in ONE atomic, token-fenced statement: non-retryable -> failed; retryable -> retryable until the
     attempt limit, then dead_letter. ``error_class`` must be an error class name, never a message (no content/credentials)."""
     conn = _conn()
@@ -495,9 +509,8 @@ def fail_event(event_id: str, error_class: str, *, retryable: bool = True, token
                "ELSE 'retryable' END, last_error=?, lease_expires=0, updated_at=?, "
                "not_before=? + MIN(300.0, 5.0*(1<<MIN(attempts,6))) WHERE event_id=?")
         args: list[Any] = [1 if retryable else 0, MAX_ATTEMPTS, error_class[:80], now, now, event_id]
-        if token is not None:
-            sql += " AND claim_token=? AND processing_state IN ('claimed','processing')"
-            args.append(token)
+        sql += " AND claim_token=? AND claim_token<>'' AND processing_state IN ('claimed','processing')"
+        args.append(token)
         cur = conn.execute(sql, args)
         row = conn.execute("SELECT processing_state, attempts FROM oracle_channel_events WHERE event_id=?", (event_id,)).fetchone()
         conn.commit()
@@ -508,6 +521,44 @@ def fail_event(event_id: str, error_class: str, *, retryable: bool = True, token
         return "lost_lease"
     audit("system", "event_" + row["processing_state"], "", event_id=event_id, attempts=row["attempts"], error_class=error_class[:80])
     return row["processing_state"]
+
+
+def claim_is_live(conn, claim: tuple[str, str]) -> bool:
+    """Is (event_id, token) still the owner? Call inside the SAME write transaction as the mutation it guards."""
+    return conn.execute("SELECT 1 FROM oracle_channel_events WHERE event_id=? AND claim_token=? AND claim_token<>'' "
+                        "AND processing_state IN ('claimed','processing') AND lease_expires>?",
+                        (claim[0], claim[1], _now())).fetchone() is not None
+
+
+def dead_letter_exhausted() -> int:
+    """A worker that died during an event's LAST attempt leaves it claimed with no attempts left: nothing may reclaim it,
+    so it is moved to dead_letter here. Only rows without a live lease are touched, and the claim token is revoked."""
+    conn = _conn()
+    try:
+        now = _now()
+        cur = conn.execute(
+            "UPDATE oracle_channel_events SET processing_state='dead_letter', claim_token='', lease_expires=0, updated_at=?, "
+            "last_error=CASE WHEN last_error='' THEN 'max_attempts_exhausted' ELSE last_error END "
+            "WHERE kind='message' AND attempts>=? AND (processing_state='retryable' "
+            "OR (processing_state IN ('claimed','processing') AND lease_expires<=?))", (now, MAX_ATTEMPTS, now))
+        conn.commit()
+        return cur.rowcount
+    finally:
+        conn.close()
+
+
+def quarantine_event(event_id: str) -> bool:
+    """A stored event that cannot be rebuilt can never succeed: dead-letter it (only if no live lease owns it)."""
+    conn = _conn()
+    try:
+        now = _now()
+        cur = conn.execute("UPDATE oracle_channel_events SET processing_state='dead_letter', claim_token='', lease_expires=0, "
+                           "last_error='corrupt_event', updated_at=? WHERE event_id=? AND (processing_state='retryable' "
+                           "OR (processing_state IN ('claimed','processing') AND lease_expires<=?))", (now, event_id, now))
+        conn.commit()
+        return cur.rowcount == 1
+    finally:
+        conn.close()
 
 
 def list_events(state: str = "", limit: int = 50) -> list[dict[str, Any]]:
@@ -594,7 +645,8 @@ def _draft_view(row) -> dict[str, Any]:
 
 
 def create_draft(recipient: str, body: str, *, transport: str = "meta_cloud", account: str | None = None,
-                 created_by: str = "oracle", conversation_id: str = "", source_event_id: str = "") -> dict[str, Any]:
+                 created_by: str = "oracle", conversation_id: str = "", source_event_id: str = "",
+                 claim: tuple[str, str] | None = None) -> dict[str, Any]:
     """Store a pending draft bound to transport + account + conversation + recipient + exact body. Nothing is sent.
 
     ``account`` must be the account of the originating event; it is never replaced by a default. With ``source_event_id``
@@ -622,6 +674,8 @@ def create_draft(recipient: str, body: str, *, transport: str = "meta_cloud", ac
     conn = _conn()
     try:
         conn.execute("BEGIN IMMEDIATE")
+        if claim is not None and not claim_is_live(conn, claim):
+            raise LostLease("claim lost before draft was written")
         if source_event_id:
             ex = conn.execute("SELECT * FROM oracle_wa_outbound WHERE source_event_id=?", (source_event_id,)).fetchone()
             if ex:
@@ -658,7 +712,7 @@ def draft_for_event(source_event_id: str) -> dict[str, Any] | None:
 def _recipient_allowed(conn, transport: str, account: str, recipient: str) -> bool:
     """Authorization is the exact tuple (transport, account, recipient). Nothing global: another account's history,
     another transport's contact, the legacy wa_messages table and unknown-account records never authorize."""
-    if account in UNKNOWN_ACCOUNTS or not transport or not recipient:
+    if not known_account(account) or not transport or not recipient:
         return False
     return conn.execute("SELECT 1 FROM oracle_channel_conversations WHERE transport=? AND account=? AND peer_id=?",
                         (transport, account, recipient)).fetchone() is not None
@@ -668,7 +722,7 @@ def authorize_recipient(transport: str, account: str, recipient: str, *, owner_a
     """Owner explicitly allows drafts to a recipient who has not written to this transport+account."""
     if not owner_authorized:
         raise ChannelError("authorizing a recipient requires the owner")
-    if account in UNKNOWN_ACCOUNTS or not recipient.strip():
+    if not known_account(account) or not recipient.strip():
         raise ChannelError("a known account and recipient are required")
     conv_id = f"{transport}:{account}:{recipient.strip()}"
     conn = _conn()
@@ -687,7 +741,7 @@ def adopt_legacy_draft(message_id: int, transport: str, account: str, *, owner_a
     Only the owner can do this, explicitly; recipient authorization for that account is still required to send."""
     if not owner_authorized:
         raise ChannelError("adopting a legacy draft requires the owner")
-    if account in UNKNOWN_ACCOUNTS:
+    if not known_account(account):
         raise ChannelError("a known account is required")
     conn = _conn()
     try:
@@ -754,7 +808,7 @@ def _validate_for_send(conn, message_id: int, *, require: str, wa_id=None, body=
         return None, None, {**{"ok": False, "error": "account_mismatch"}, "_audit": (ob["conversation_id"] or row["wa_id"], "account_mismatch")}
     if ob["status"] != require:
         return None, None, {"ok": False, "error": "draft_not_pending"}
-    if ob["account"] in UNKNOWN_ACCOUNTS:
+    if not known_account(ob["account"]):
         return None, None, {**{"ok": False, "error": "account_unknown"}, "_audit": (row["wa_id"], "account_unknown")}
     now = _now()
     if now > ob["expires_at"]:
@@ -782,12 +836,16 @@ def _emit(err: dict, message_id: int) -> dict:
 
 
 def approve_and_send(message_id: int, wa_id: str | None = None, body: str | None = None, *,
-                     approved_by: str = "owner", account: str | None = None, transport: str | None = None) -> dict[str, Any]:
+                     approved_by: str = "owner", account: str | None = None, transport: str | None = None,
+                     claim: tuple[str, str] | None = None) -> dict[str, Any]:
     """Approve the stored draft, then dispatch it. Recipient, text, transport and account come ONLY from the stored draft;
     caller-supplied values are compared and rejected on any difference. Approval is one atomic draft->approved claim."""
     conn = _conn()
     try:
         conn.execute("BEGIN IMMEDIATE")
+        if claim is not None and not claim_is_live(conn, claim):
+            conn.rollback()
+            return {"ok": False, "error": "lost_lease"}
         row, ob, err = _validate_for_send(conn, message_id, require="draft", wa_id=wa_id, body=body, account=account, transport=transport)
         if err:
             conn.rollback()
@@ -800,10 +858,10 @@ def approve_and_send(message_id: int, wa_id: str | None = None, body: str | None
     finally:
         conn.close()
     audit(approved_by, "approved", ob["conversation_id"] or row["wa_id"], draft_id=message_id, account=ob["account"])
-    return _dispatch(message_id, approved_by)
+    return _dispatch(message_id, approved_by, claim)
 
 
-def resume_approved(message_id: int) -> dict[str, Any]:
+def resume_approved(message_id: int, *, claim: tuple[str, str] | None = None) -> dict[str, Any]:
     """Continue a draft that was approved but never reached 'sending' (crash before the send intent was persisted).
     Safe: no transport request can have been made yet. Re-validates everything first."""
     conn = _conn()
@@ -811,13 +869,16 @@ def resume_approved(message_id: int) -> dict[str, Any]:
         ob = conn.execute("SELECT approved_by FROM oracle_wa_outbound WHERE wa_message_id=?", (message_id,)).fetchone()
     finally:
         conn.close()
-    return _dispatch(message_id, ob["approved_by"] if ob else "owner")
+    return _dispatch(message_id, ob["approved_by"] if ob else "owner", claim)
 
 
-def _dispatch(message_id: int, approved_by: str) -> dict[str, Any]:
+def _dispatch(message_id: int, approved_by: str, claim: tuple[str, str] | None = None) -> dict[str, Any]:
     conn = _conn()
     try:
         conn.execute("BEGIN IMMEDIATE")
+        if claim is not None and not claim_is_live(conn, claim):
+            conn.rollback()
+            return {"ok": False, "error": "lost_lease"}
         row, ob, err = _validate_for_send(conn, message_id, require="approved")
         if err:
             conn.rollback()
@@ -868,7 +929,8 @@ def _dispatch(message_id: int, approved_by: str) -> dict[str, Any]:
     return out
 
 
-def recover_outbound(*, stale_after: float | None = None, resume_after: float = 30.0, limit: int = 50) -> dict[str, int]:
+def recover_outbound(*, stale_after: float | None = None, resume_after: float = 30.0, limit: int = 50,
+                     should_continue=None) -> dict[str, int]:
     """Crash recovery for outbound drafts. NEVER resends anything that may have reached the transport:
       * 'sending' older than stale_after  -> needs_owner_resolution (request may or may not have been accepted)
       * 'approved' older than resume_after -> dispatched (no transport request was made; the owner already approved)"""
@@ -890,8 +952,13 @@ def recover_outbound(*, stale_after: float | None = None, resume_after: float = 
         audit("system", "send_escalated", r["conversation_id"], draft_id=r["wa_message_id"], reason="stale_sending")
     resumed = 0
     for r in pending:
-        if resume_approved(r["wa_message_id"]).get("ok"):
-            resumed += 1
+        if should_continue is not None and not should_continue():
+            break
+        try:
+            if resume_approved(r["wa_message_id"]).get("ok"):
+                resumed += 1
+        except Exception as exc:                   # class only; the row stays in a state recovery can reason about
+            audit("system", "resume_failed", "", draft_id=r["wa_message_id"], error_class=type(exc).__name__)
     return {"escalated": len(stale), "resumed": resumed, "approved_seen": len(pending)}
 
 
@@ -907,25 +974,27 @@ def outbound_status(limit: int = 50) -> list[dict[str, Any]]:
         conn.close()
 
 
-def resolve_unknown(message_id: int, outcome: str, *, owner_authorized: bool = False, account: str | None = None) -> None:
-    """The owner records what really happened to an operation whose outcome is unknown / needs resolution. Only the owner
-    can do this; it never triggers a send."""
+def resolve_unknown(message_id: int, outcome: str, *, transport: str, account: str, recipient: str,
+                    owner_authorized: bool = False) -> None:
+    """The owner records what really happened to an operation whose outcome is unknown / needs resolution. The owner names
+    the exact operation (transport, account, recipient, draft id); any mismatch changes nothing. Never triggers a send."""
     if not owner_authorized or outcome not in ("sent", "not_sent"):
         raise ChannelError("owner must state outcome 'sent' or 'not_sent'")
     new = "sent" if outcome == "sent" else "failed"
     conn = _conn()
     try:
         conn.execute("BEGIN IMMEDIATE")
-        ob = conn.execute("SELECT * FROM oracle_wa_outbound WHERE wa_message_id=? AND status IN ('unknown','needs_owner_resolution')",
-                          (message_id,)).fetchone()
-        if ob is None or (account is not None and account != ob["account"]):
+        ob = conn.execute("SELECT * FROM oracle_wa_outbound WHERE wa_message_id=? AND transport=? AND account=? AND recipient=? "
+                          "AND status IN ('unknown','needs_owner_resolution')",
+                          (message_id, transport, account, recipient)).fetchone()
+        if ob is None:
             conn.rollback()
-            raise ChannelError("no unresolved send for that draft/account")
+            raise ChannelError("no unresolved send matches that draft/transport/account/recipient")
         _set_outbound(conn, ob["id"], message_id, new, resolution=outcome, resolved_at=_now())
         conn.commit()
     finally:
         conn.close()
-    audit("owner", "resolve_unknown", "", draft_id=message_id, outcome=outcome)
+    audit("owner", "resolve_unknown", f"{transport}:{account}:{recipient}", draft_id=message_id, outcome=outcome, account=account)
 
 
 # ------------------------------------------------------------------------------------------------ memory (isolated)
@@ -968,6 +1037,50 @@ def forget_conversation_memory(conversation_id: str, memory_id: int, *, owner_au
         conn.close()
     audit("owner", "memory_delete", conversation_id, memory_id=memory_id, deleted=deleted)
     return deleted
+
+
+# ------------------------------------------------------------------------------------------------ contact profiles
+# The legacy ``contacts`` table is keyed by sender only. What goes into a prompt is scoped to transport+account+peer.
+_PROFILE_FIELDS = ("name", "relationship", "notes")
+
+
+def set_contact_profile(transport: str, account: str, peer_id: str, *, owner_authorized: bool = False, **fields: str) -> None:
+    """Owner-authored profile (name/relationship/notes) visible only to this transport+account."""
+    if not owner_authorized:
+        raise ChannelError("editing a contact profile requires the owner")
+    if not known_account(account) or not peer_id or not fields or set(fields) - set(_PROFILE_FIELDS):
+        raise ChannelError("a known account, a peer and valid fields are required")
+    cols = list(fields)
+    conn = _conn()
+    try:
+        conn.execute(
+            f"INSERT INTO oracle_channel_contacts(transport,account,peer_id,{','.join(cols)},updated_at) "
+            f"VALUES(?,?,?,{','.join('?' * len(cols))},?) ON CONFLICT(transport,account,peer_id) DO UPDATE SET "
+            + ", ".join(f"{c}=excluded.{c}" for c in cols) + ", updated_at=excluded.updated_at",
+            (transport, account, peer_id, *(str(fields[c]) for c in cols), _now()))
+        conn.commit()
+    finally:
+        conn.close()
+    audit("owner", "contact_profile", f"{transport}:{account}:{peer_id}", fields=sorted(cols))
+
+
+def contact_profile(transport: str, account: str, peer_id: str, *, sender_name: str = "") -> dict[str, str]:
+    """The profile a prompt may see. The legacy sender-keyed row is consulted only for the deployment's configured
+    Meta number (WA_PHONE_NUMBER_ID), the single account the legacy code ever served; no other account sees it."""
+    out = {"name": sender_name, "relationship": "friend", "notes": ""}
+    if transport == "meta_cloud" and known_account(account) and account == os.environ.get("WA_PHONE_NUMBER_ID", ""):
+        legacy = db.get_contact(peer_id)
+        if legacy:
+            out.update({k: legacy[k] for k in _PROFILE_FIELDS if dict(legacy).get(k)})
+    conn = _conn()
+    try:
+        row = conn.execute("SELECT name,relationship,notes FROM oracle_channel_contacts WHERE transport=? AND account=? AND peer_id=?",
+                           (transport, account, peer_id)).fetchone()
+    finally:
+        conn.close()
+    if row:
+        out.update({k: row[k] for k in _PROFILE_FIELDS if row[k]})
+    return out
 
 
 # ------------------------------------------------------------------------------------------------ agent tools

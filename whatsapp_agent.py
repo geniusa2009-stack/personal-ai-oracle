@@ -51,7 +51,7 @@ RELATIONSHIP_STYLE = {
 
 def build_system_prompt(contact: dict) -> str:
     rel = (contact or {}).get("relationship", "friend")
-    name = (contact or {}).get("name", "")
+    name = " ".join(str((contact or {}).get("name") or "").split())[:60]   # the profile name is chosen by the sender
     notes = (contact or {}).get("notes", "")
     style = RELATIONSHIP_STYLE.get(rel, RELATIONSHIP_STYLE["friend"])
     extra = f"\nملاحظات عن الشخص: {notes}" if notes else ""
@@ -60,7 +60,7 @@ def build_system_prompt(contact: dict) -> str:
         "العامية الطبيعية جداً زي ابن البلد الذكي — مش رسمي ولا متكلّف، وبتفهم السياق "
         "والثقافة المصرية (الهزار، المجاملات، التحيات، المناسبات).\n"
         f"طبيعة العلاقة مع المرسِل: {style}{extra}\n"
-        f"اسم المرسِل (لو معروف): {name}\n"
+        f"اسم المرسِل (لو معروف):\n{_untrusted(name)}\n"
         "قواعد مهمة:\n"
         "- رد قصير وطبيعي زي ما حد مصري بيكتب فعلاً، من غير مبالغة في الإيموچي.\n"
         "- لو السؤال محتاج معلومة مش متأكد منها، رد بصراحة واقترح إنه يراجع صاحب الحساب.\n"
@@ -199,7 +199,7 @@ def extract_messages(payload: dict) -> list:
 def _auto_send_allowed(transport: str, account: str, wa_id: str) -> bool:
     """Allowlist entries are exact ``transport:account:sender``; a bare sender id grants nothing."""
     allow = {x.strip() for x in os.environ.get("WA_AUTO_SEND_ALLOWLIST", "").split(",") if x.strip()}
-    return f"{transport}:{account}:{wa_id}" in allow and account not in channel_layer.UNKNOWN_ACCOUNTS
+    return f"{transport}:{account}:{wa_id}" in allow and channel_layer.known_account(account)
 
 
 def handle_incoming(payload: dict) -> list:
@@ -237,11 +237,22 @@ def process_events(events: list) -> list:
     return actions
 
 
-def retry_pending_events(limit: int = 20) -> list:
-    """Worker entry point: reprocess retryable events and events whose claim lease expired (crash recovery)."""
+def retry_pending_events(limit: int = 20, should_continue=None) -> list:
+    """Worker entry point: reprocess retryable events and events whose claim lease expired (crash recovery).
+    ``should_continue`` is checked before each event (worker shutdown / lost worker lease)."""
+    channel_layer.dead_letter_exhausted()
     out = []
     for row in channel_layer.reclaimable_events(limit):
-        ev = channel_layer.event_from_row(row)
+        if should_continue is not None and not should_continue():
+            break
+        try:
+            ev = channel_layer.event_from_row(row)
+            if ev.idempotency_key != row["idempotency_key"]:     # reclaiming it would create a second event
+                channel_layer.quarantine_event(row["event_id"])
+                continue
+        except (ValueError, KeyError, TypeError):                 # unreadable stored data can never succeed
+            channel_layer.quarantine_event(row["event_id"])
+            continue
         claim = channel_layer.claim_event(ev)
         if claim["claimed"]:
             out.append(_process_claimed(ev, claim))
@@ -257,7 +268,9 @@ def _process_claimed(ev, claim: dict) -> dict:
     try:
         if not channel_layer.renew_lease(eid, tok):
             return lost
-        contact = db.upsert_contact(wa_id, ev.metadata.get("profile_name") or None)
+        sender_name = ev.metadata.get("profile_name") or ""
+        db.upsert_contact(wa_id, sender_name or None)        # owner's contact list; prompts use the account-scoped view
+        contact = channel_layer.contact_profile(ev.transport, ev.account, wa_id, sender_name=sender_name)
         if ev.message_type != "text" or not text:
             channel_layer.set_event_state(eid, "processed", token=tok, error="recorded_no_reply")   # media: recorded, never answered
             return {"wa_id": wa_id, "status": "recorded", "type": ev.message_type}
@@ -282,29 +295,33 @@ def _process_claimed(ev, claim: dict) -> dict:
                     _CONVERSATION.reset(token)
             if not channel_layer.renew_lease(eid, tok):      # generation can be slow: re-check ownership before writing
                 return lost
-            database.save_chat(wa_id, text, reply, conversation_id=cid, source_event_id=eid)
+            database.save_chat(wa_id, text, reply, conversation_id=cid, source_event_id=eid, claim=(eid, tok))
             if not reply:
                 channel_layer.set_event_state(eid, "processed", token=tok, error="no_reply_generated")
                 return {"wa_id": wa_id, "mode": mode, "status": "no_reply"}
             draft = channel_layer.create_draft(wa_id, reply, transport=ev.transport, account=ev.account, created_by="whatsapp_agent",
-                                               conversation_id=cid, source_event_id=eid)
+                                               conversation_id=cid, source_event_id=eid, claim=(eid, tok))
         result = {"wa_id": wa_id, "mode": "draft", "status": "draft"}
         if mode == "send" and _auto_send_allowed(ev.transport, ev.account, wa_id):
             if not channel_layer.renew_lease(eid, tok):      # never start an external send without owning the claim
                 return lost
             if draft["status"] == "draft":
                 sent = channel_layer.approve_and_send(draft["draft_id"], approved_by="policy:auto_send",
-                                                      account=ev.account, transport=ev.transport)
+                                                      account=ev.account, transport=ev.transport, claim=(eid, tok))
             elif draft["status"] == "approved":              # crash after approval, before the send intent was persisted
-                sent = channel_layer.resume_approved(draft["draft_id"])
+                sent = channel_layer.resume_approved(draft["draft_id"], claim=(eid, tok))
             else:                                            # sending / sent / unknown / needs_owner_resolution: never resend
                 sent = {"state": draft["status"]}
+            if sent.get("error") == "lost_lease":
+                return lost
             result = {"wa_id": wa_id, "mode": "send", "status": sent.get("state", "failed")}
         elif mode == "send":
             channel_layer.audit("system", "auto_send_downgraded", cid, reason="not_in_allowlist")
         if not channel_layer.set_event_state(eid, "processed", token=tok):
             return lost
         return result
+    except channel_layer.LostLease:
+        return lost
     except Exception as exc:                                  # record the class only (never message text/credentials)
         retryable = not isinstance(exc, (ValueError, channel_layer.ChannelError))
         state = channel_layer.fail_event(eid, type(exc).__name__, retryable=retryable, token=tok)
@@ -359,8 +376,12 @@ def create_app():
     def bridge_receive():
         # Loopback bridge events must carry a valid HMAC from the registered bridge; unsigned input is rejected first.
         raw_body = request.get_data(cache=True)
-        bridge = next((t for t in channel_layer._TRANSPORTS.values() if isinstance(t, channel_layer.BridgeTransport)), None)
-        if bridge is None or not bridge.verify(raw_body, request.headers.get("X-Oracle-Bridge-Signature", "")):
+        # The account is whichever registered bridge's secret signed the body; ambiguity (shared secret) is rejected.
+        signature = request.headers.get("X-Oracle-Bridge-Signature", "")
+        matches = [t for t in channel_layer._TRANSPORTS.values()
+                   if isinstance(t, channel_layer.BridgeTransport) and t.verify(raw_body, signature)]
+        bridge = matches[0] if len(matches) == 1 else None
+        if bridge is None:
             return jsonify({"received": False, "error": "invalid bridge signature"}), 403
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):

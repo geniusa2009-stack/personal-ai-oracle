@@ -26,7 +26,14 @@
 | Implicit `default` account | Missing account silently became `default` | **Fixed** (`unknown`, never authorizes; bridge account is required) |
 | Tests writing the real DB | Import-time tool registration wrote policy rows to `~/.personal_ai_oracle/oracle.db` | **Fixed** (`conftest.py` redirect + session guard). Earlier runs left policy-log rows there (no WhatsApp rows); not deleted |
 
-Remaining risks: `contacts` and `wa_messages` are still keyed by sender only (profile notes/name and the raw message log are shared across accounts; they authorize nothing and are not used for history, but notes about a person do appear in prompts for that person on any account); the in-process rate limiter is per process; a crash between WhatsApp accepting a message and Oracle saving the result can only be resolved by the owner (no provider idempotency); Meta platform-terms review not done; SQLite DB, WAL and media are not encrypted at rest (rely on disk encryption); `wa_messages` still stores plain text;
+| Contact data across accounts | Sender-keyed notes/relationship reached every account's prompt | **Fixed** (per-account profile; legacy row only for the configured Meta number) |
+| Prompt injection via profile name | Sender-chosen name was placed unfenced in the system prompt | **Fixed** (single line, capped, fenced) |
+| Claim check outside the write | Draft/history/send ownership was checked in an earlier step | **Fixed** (checked inside the writing transaction) |
+| Stuck last attempt | A crash on the final attempt left the event claimed forever | **Fixed** (dead-letter sweep) |
+| Non-2xx counted as sent | 1xx/3xx responses were treated as success; redirects followed | **Fixed** (only 2xx; redirects off) |
+| Import-time DB writes | Tool registration wrote policy rows on import | **Fixed** (deferred to first gateway use) |
+
+Remaining risks: `contacts` and `wa_messages` stay keyed by sender (owner UI only; neither authorizes anything, and `wa_messages` is never read into a prompt); the in-process rate limiter is per process; a crash between WhatsApp accepting a message and Oracle saving the result can only be resolved by the owner (no provider idempotency); Meta platform-terms review not done; SQLite DB, WAL and media are not encrypted at rest (rely on disk encryption); `wa_messages` still stores plain text;
 no retention/expiry job for events or memory; the bridge contract is unverified; legacy drafts (no binding row) are bound to the stored
 row at approval time, so tampering before first approval cannot be detected for them; the Meta platform terms, consent and
 privacy-law review was **not** performed by a lawyer.
