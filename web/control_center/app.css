@@ -1,0 +1,25 @@
+:root { color-scheme: light dark; --bg:#f7f7f5; --card:#fff; --fg:#1c1c1a; --dim:#62625c; --line:#d9d9d3; --accent:#2457d6; --bad:#b3261e; }
+@media (prefers-color-scheme: dark) { :root { --bg:#141413; --card:#1f1f1d; --fg:#ececea; --dim:#a3a39c; --line:#353531; --accent:#8ab0ff; --bad:#ff8a80; } }
+:root[data-theme="light"] { color-scheme: light; --bg:#f7f7f5; --card:#fff; --fg:#1c1c1a; --dim:#62625c; --line:#d9d9d3; --accent:#2457d6; --bad:#b3261e; }
+:root[data-theme="dark"] { color-scheme: dark; --bg:#141413; --card:#1f1f1d; --fg:#ececea; --dim:#a3a39c; --line:#353531; --accent:#8ab0ff; --bad:#ff8a80; }
+* { box-sizing: border-box; }
+body { margin:0; font:15px/1.5 system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--fg); }
+header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); }
+nav, .tools, .row { display:flex; flex-wrap:wrap; gap:6px; }
+.tools { margin-inline-start:auto; }
+button { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:6px; padding:4px 12px; cursor:pointer; }
+button[aria-current="page"] { border-color:var(--accent); color:var(--accent); }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+main, #login, #notice { max-width:880px; margin:0 auto; padding:0 16px; }
+#notice:not(:empty) { margin-top:10px; color:var(--accent); }
+.card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px; margin:10px 0; }
+.meta { color:var(--dim); font-size:13px; }
+.bad { color:var(--bad); }
+.text { white-space:pre-wrap; overflow-wrap:anywhere; }
+textarea, input { width:100%; font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:6px; }
+.counts { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; }
+.counts b { display:block; font-size:28px; }
+table { width:100%; border-collapse:collapse; font-size:13px; }
+th, td { text-align:start; padding:4px 6px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+.skip { position:absolute; inset-inline-start:-999px; }
+.skip:focus { inset-inline-start:8px; }

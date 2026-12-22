@@ -41,7 +41,8 @@ CAPABILITIES: tuple[Capability, ...] = (
                note="owner declares tools; no client that discovers or calls servers"),
     Capability("specialist_agents", _AETHON, "partial", "agent_system:delegate", note="pre-existing; nothing added"),
     Capability("voice", f"{_MIRA}; {_SENT}", "not_implemented", note="no speech recognition or synthesis"),
-    Capability("control_center", _AETHON, "not_implemented", note="CLI and Python APIs only"),
+    Capability("control_center", "Oracle (independent)", "partial", "control_center:create_app",
+               note="local web: approvals, commitments, tasks, audit, system; other workspaces not built"),
 )
 
 

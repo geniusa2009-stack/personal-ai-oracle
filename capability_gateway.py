@@ -293,6 +293,18 @@ def record_outcome(verdict: Verdict, result: dict[str, Any] | str) -> None:
         conn.close()
 
 
+def recent_audit(limit: int = 50) -> list[dict[str, Any]]:
+    """Newest entries first; metadata only (the audit never stores payloads)."""
+    init_database()
+    conn = get_conn()
+    try:
+        return [dict(r) for r in conn.execute(
+            "SELECT created_at, tool_id, capability, risk, decision, reason, outcome, agent_id, task_id "
+            "FROM oracle_gateway_audit ORDER BY id DESC LIMIT ?", (limit,))]
+    finally:
+        conn.close()
+
+
 def verify_audit() -> tuple[bool, list[str]]:
     """Recompute the audit chain; returns (ok, problems)."""
     init_database()

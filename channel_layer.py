@@ -728,6 +728,28 @@ def create_draft(recipient: str, body: str, *, transport: str = "meta_cloud", ac
             "recipient": recipient, "status": "draft", "created": True}
 
 
+def owner_outbound(limit: int = 100) -> list[dict[str, Any]]:
+    """Owner view of everything that needs a decision: live drafts, and sends whose outcome is unknown."""
+    conn = _conn()
+    try:
+        return [dict(r) for r in conn.execute(
+            "SELECT o.wa_message_id AS draft_id, o.transport, o.account, o.recipient, o.status, o.conversation_id, "
+            "o.created_at, o.expires_at, m.body FROM oracle_wa_outbound o JOIN wa_messages m ON m.id=o.wa_message_id "
+            "WHERE (o.status='draft' AND o.expires_at>?) OR o.status IN ('unknown','needs_owner_resolution') "
+            "ORDER BY o.created_at DESC LIMIT ?", (_now(), limit))]
+    finally:
+        conn.close()
+
+
+def recent_audit(limit: int = 50) -> list[dict[str, Any]]:
+    conn = _conn()
+    try:
+        return [dict(r) for r in conn.execute("SELECT ts, actor, action, conversation_id FROM oracle_channel_audit "
+                                              "ORDER BY id DESC LIMIT ?", (limit,))]
+    finally:
+        conn.close()
+
+
 def draft_for_event(source_event_id: str) -> dict[str, Any] | None:
     conn = _conn()
     try:

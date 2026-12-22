@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oracle Control Center</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<a class="skip" href="#main"></a>
+<header>
+  <strong>Oracle</strong>
+  <nav aria-label="Workspaces"></nav>
+  <div class="tools">
+    <button id="scan" type="button"></button>
+    <button id="lang" type="button"></button>
+    <button id="theme" type="button"></button>
+  </div>
+</header>
+<p id="notice" role="status" aria-live="polite"></p>
+<main id="main" tabindex="-1"></main>
+<form id="login" hidden>
+  <label for="token"></label>
+  <input id="token" type="password" autocomplete="off" required>
+  <button type="submit"></button>
+</form>
+<script src="/app.js"></script>
+</body>
+</html>
