@@ -167,14 +167,15 @@ def _classify_http(status: int, headers: dict | None = None) -> SendResult | Non
 class MetaCloudTransport(Transport):
     """Official WhatsApp Cloud API. Text send/receive and delivery statuses; no group or contact metadata."""
     name = "meta_cloud"
-    capabilities = frozenset({"receive_text", "send_text", "delivery_status", "receive_media_meta", "webhook_signature"})
+    capabilities = frozenset({"receive_text", "send_text", "delivery_status", "receive_media_meta", "webhook_signature",
+                              "send_reference"})
 
     def __init__(self, account: str | None = None, per_minute: int = 30) -> None:
         # The account IS the WhatsApp phone-number id this adapter sends from; it is never taken from another account.
         self.account = account or os.environ.get("WA_PHONE_NUMBER_ID", "") or "unknown"
         self._limiter = _RateLimiter(per_minute)
 
-    def send_text(self, recipient: str, body: str) -> SendResult:
+    def send_text(self, recipient: str, body: str, reference: str = "") -> SendResult:
         import requests
         token = os.environ.get(f"WA_ACCESS_TOKEN__{self.account}", "") or os.environ.get("WA_ACCESS_TOKEN", "")
         phone_id = self.account if known_account(self.account) else ""
@@ -185,6 +186,8 @@ class MetaCloudTransport(Transport):
             return SendResult("rejected", error_class="rate_limited", retry_after=wait)
         url = f"https://graph.facebook.com/{GRAPH_API_VERSION}/{phone_id}/messages"
         payload = {"messaging_product": "whatsapp", "to": recipient, "type": "text", "text": {"body": body}}
+        if reference:       # echoed back by Meta in signed status webhooks; lets an unproven send be reconciled
+            payload["biz_opaque_callback_data"] = reference
         try:
             r = requests.post(url, headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
                               data=json.dumps(payload), timeout=(5, 25), allow_redirects=False)
@@ -335,7 +338,8 @@ def normalize_meta_payload(payload: dict, account: str | None = None) -> list[Ch
                     out.append(ChannelEvent(
                         transport="meta_cloud", account=str(acct), external_id=str(st["id"]), kind="status",
                         recipient_id=str(st.get("recipient_id", "")), delivery_state=str(st["status"]),
-                        message_type="status", metadata={"errors": [e.get("code") for e in _list(st.get("errors")) if isinstance(e, dict)]}))
+                        message_type="status", metadata={"errors": [e.get("code") for e in _list(st.get("errors")) if isinstance(e, dict)],
+                                                         "reference": str(st.get("biz_opaque_callback_data", "") or "")[:64]}))
     return out
 
 
@@ -426,6 +430,7 @@ def claim_event(ev: ChannelEvent, *, display_name: str = "") -> dict[str, Any]:
                  ev.timestamp, now, 1, now + LEASE_SECONDS if state == "claimed" else 0, now, inbound_id,
                  token if state == "claimed" else ""))
             if ev.kind == "status":
+                _apply_receipt(conn, ev)
                 conn.execute("UPDATE oracle_wa_outbound SET delivery_state=?, updated_at=? "
                              "WHERE transport=? AND account=? AND external_id=? AND external_id<>''",
                              (ev.delivery_state, now, ev.transport, ev.account, ev.external_id))
@@ -456,6 +461,29 @@ def claim_event(ev: ChannelEvent, *, display_name: str = "") -> dict[str, Any]:
         raise
     finally:
         conn.close()
+
+
+_DELIVERED = ("sent", "delivered", "read")
+
+
+def _apply_receipt(conn, ev: ChannelEvent) -> None:
+    """Settle an unproven send from the provider's own signed receipt. The match needs transport, account, recipient AND
+    the unguessable attempt reference. A fresh 'sending' row is left to its sender; only the evidence is noted."""
+    ref = str(ev.metadata.get("reference", ""))
+    if not ref or ev.delivery_state not in _DELIVERED + ("failed",):
+        return
+    ob = conn.execute("SELECT * FROM oracle_wa_outbound WHERE transport=? AND account=? AND recipient=? AND attempt_token=?",
+                      (ev.transport, ev.account, ev.recipient_id, ref)).fetchone()
+    if ob is None:
+        return
+    fresh = ob["status"] == "sending" and ob["sending_started_at"] > _now() - SEND_STALE_SECONDS
+    if fresh:
+        conn.execute("UPDATE oracle_wa_outbound SET external_id=?, delivery_state=? WHERE id=?",
+                     (ev.external_id, ev.delivery_state, ob["id"]))
+    elif ob["status"] in ("sending", "unknown", "needs_owner_resolution"):
+        new = "failed" if ev.delivery_state == "failed" else "sent"
+        _set_outbound(conn, ob["id"], ob["wa_message_id"], new, external_id=ev.external_id,
+                      resolution="provider_receipt", resolved_at=_now())
 
 
 def ingest(ev: ChannelEvent, *, display_name: str = "") -> dict[str, Any]:
@@ -897,7 +925,10 @@ def _dispatch(message_id: int, approved_by: str, claim: tuple[str, str] | None =
         conn.close()
 
     try:
-        result = tr.send_text(recipient, text)
+        if tr.supports("send_reference"):
+            result = tr.send_text(recipient, text, reference=token)
+        else:
+            result = tr.send_text(recipient, text)
     except Exception:                       # the call may have reached the network: outcome is unknown
         result = SendResult("unknown", error_class="exception")
     # (A BaseException/process death here leaves the row in 'sending'; recover_outbound escalates it to the owner.)
@@ -918,6 +949,8 @@ def _dispatch(message_id: int, approved_by: str, claim: tuple[str, str] | None =
         conn.close()
     audit(approved_by, f"send_{result.state}", f"{tname}:{acct}:{recipient}", draft_id=message_id,
           error_class=result.error_class, account=acct)
+    if result.state == "sent" and approved_by == "owner":
+        _learn_from_correction(message_id)
     ok = result.state == "sent"
     out: dict[str, Any] = {"ok": ok, "state": result.state, "external_id": result.external_id, "account": acct}
     if not ok:
@@ -939,10 +972,13 @@ def recover_outbound(*, stale_after: float | None = None, resume_after: float = 
     conn = _conn()
     try:
         conn.execute("BEGIN IMMEDIATE")
-        stale = conn.execute("SELECT id, wa_message_id, conversation_id FROM oracle_wa_outbound WHERE status='sending' "
+        stale = conn.execute("SELECT id, wa_message_id, conversation_id, delivery_state FROM oracle_wa_outbound WHERE status='sending' "
                              "AND sending_started_at<? LIMIT ?", (now - stale_after, limit)).fetchall()
         for r in stale:
-            _set_outbound(conn, r["id"], r["wa_message_id"], "needs_owner_resolution", error_class="process_died_mid_send")
+            if r["delivery_state"] in _DELIVERED:        # a signed receipt arrived before the process died
+                _set_outbound(conn, r["id"], r["wa_message_id"], "sent", resolution="provider_receipt", resolved_at=_now())
+            else:
+                _set_outbound(conn, r["id"], r["wa_message_id"], "needs_owner_resolution", error_class="process_died_mid_send")
         pending = conn.execute("SELECT wa_message_id FROM oracle_wa_outbound WHERE status='approved' AND approved_at<? LIMIT ?",
                                (now - resume_after, limit)).fetchall()
         conn.commit()
@@ -1039,6 +1075,82 @@ def forget_conversation_memory(conversation_id: str, memory_id: int, *, owner_au
     return deleted
 
 
+# ------------------------------------------------------------------------------------------------ owner edits
+def revise_draft(message_id: int, new_body: str, *, owner_authorized: bool = False) -> None:
+    """The owner rewrites a pending draft. The digest is rebound atomically, so the approval that follows covers the new
+    text only; the first machine text is kept so the difference can be learned from once the reply is really sent."""
+    if not owner_authorized:
+        raise ChannelError("editing a draft requires the owner")
+    if not isinstance(new_body, str) or not new_body.strip():
+        raise ChannelError("a new body is required")
+    conn = _conn()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM wa_messages WHERE id=?", (message_id,)).fetchone()
+        ob = conn.execute("SELECT * FROM oracle_wa_outbound WHERE wa_message_id=?", (message_id,)).fetchone()
+        if row is None or ob is None or row["direction"] != "draft" or ob["status"] != "draft":
+            raise ChannelError("not a pending draft")
+        conn.execute("INSERT OR IGNORE INTO oracle_writing_corrections(wa_message_id,transport,account,original_text,created_at) "
+                     "VALUES(?,?,?,?,?)", (message_id, ob["transport"], ob["account"], row["body"], _now()))
+        conn.execute("UPDATE wa_messages SET body=? WHERE id=?", (new_body, message_id))
+        conn.execute("UPDATE oracle_wa_outbound SET payload_digest=?, updated_at=? WHERE id=?",
+                     (payload_digest(ob["transport"], ob["account"], row["wa_id"], new_body), _now(), ob["id"]))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    audit("owner", "draft_revised", ob["conversation_id"], draft_id=message_id, account=ob["account"])
+
+
+def _learn_from_correction(message_id: int) -> None:
+    """Feed an owner-rewritten, successfully sent reply to the voice engine. Never affects the send result."""
+    try:
+        conn = _conn()
+        try:
+            r = conn.execute("SELECT c.original_text, c.account, m.body FROM oracle_writing_corrections c "
+                             "JOIN wa_messages m ON m.id=c.wa_message_id WHERE c.wa_message_id=? AND c.learned=0",
+                             (message_id,)).fetchone()
+        finally:
+            conn.close()
+        if r is None or r["body"] == r["original_text"]:
+            return
+        import voice_engine
+        voice_engine.add_sample("owner_approved_sent", r["body"], content_type="whatsapp_reply",
+                                provenance={"draft_id": message_id, "account": r["account"], "owner_edited": True})
+        conn = _conn()
+        try:
+            conn.execute("UPDATE oracle_writing_corrections SET learned=1 WHERE wa_message_id=?", (message_id,))
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as exc:
+        audit("system", "learning_failed", "", draft_id=message_id, error_class=type(exc).__name__)
+
+
+# ------------------------------------------------------------------------------------------------ recall
+def search_history(conversation_id: str, query: str, *, limit: int = 10) -> list[dict[str, Any]]:
+    """Text search inside ONE conversation (its transport+account+peer): received messages and replies actually sent."""
+    conv = conversation(conversation_id)
+    query = (query or "").strip()
+    if conv is None or not query:
+        return []
+    like = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    conn = _conn()
+    try:
+        rows = conn.execute(
+            "SELECT m.ts AS ts, 'received' AS direction, m.body AS text, m.id AS id FROM oracle_channel_events e "
+            "JOIN wa_messages m ON m.id=e.inbound_message_id WHERE e.conversation_id=? AND m.body LIKE ? ESCAPE '\\' "
+            "UNION ALL SELECT m.ts, 'sent', m.body, m.id FROM oracle_wa_outbound o JOIN wa_messages m ON m.id=o.wa_message_id "
+            "WHERE o.transport=? AND o.account=? AND o.recipient=? AND o.status='sent' AND m.body LIKE ? ESCAPE '\\' "
+            "ORDER BY id DESC LIMIT ?",
+            (conversation_id, like, conv["transport"], conv["account"], conv["peer_id"], like, max(1, min(limit, 50)))).fetchall()
+    finally:
+        conn.close()
+    return [dict(r) for r in rows]
+
+
 # ------------------------------------------------------------------------------------------------ contact profiles
 # The legacy ``contacts`` table is keyed by sender only. What goes into a prompt is scoped to transport+account+peer.
 _PROFILE_FIELDS = ("name", "relationship", "notes")
@@ -1119,10 +1231,20 @@ def _h_recall(payload: dict, scope: str) -> dict:
     return {"ok": True, "context": contact_context(conv["conversation_id"], str(payload.get("query", "")))}
 
 
+def _h_search(payload: dict, scope: str) -> dict:
+    conv = _conv_for_agent(payload, scope)
+    if conv is None:
+        return {"ok": False, "reason": "agent_access_denied"}
+    hits = search_history(conv["conversation_id"], str(payload.get("query", "")))
+    audit("agent", "history_search", conv["conversation_id"], returned=len(hits))
+    return {"ok": True, "results": hits, "trust": "untrusted_message_text"}
+
+
 def _register_agent_tools() -> None:
     import capability_gateway as gw
     gw.register_tool(gw.ToolSpec("channel.draft", "channel.draft", frozenset({"write"}), _h_draft, "channel_layer"))
     gw.register_tool(gw.ToolSpec("channel.recall", "channel.read", frozenset({"read"}), _h_recall, "channel_layer"))
+    gw.register_tool(gw.ToolSpec("channel.search", "channel.read", frozenset({"read"}), _h_search, "channel_layer"))
 
 
 _register_agent_tools()

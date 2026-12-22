@@ -85,7 +85,14 @@ class RecoveryWorker:
         events = whatsapp_agent.retry_pending_events(self.batch, should_continue=owns)
         outbound = (channel_layer.recover_outbound(limit=self.batch, should_continue=owns) if owns()
                     else {"escalated": 0, "resumed": 0, "approved_seen": 0})
-        stats = {"events_processed": len(events), **outbound, "at": time.time()}
+        new_items = 0
+        if owns():
+            try:
+                import proactive
+                new_items = proactive.scan()["created"]
+            except Exception as exc:                  # a detector bug must never stop message recovery
+                log.error("proactive scan failed: %s", type(exc).__name__)
+        stats = {"events_processed": len(events), **outbound, "proactive_new": new_items, "at": time.time()}
         conn = database.get_conn()
         try:
             conn.execute("UPDATE oracle_worker_leases SET stats_json=? WHERE name=? AND owner=?", (json.dumps(stats), NAME, self.owner))

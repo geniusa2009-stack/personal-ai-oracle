@@ -479,6 +479,15 @@ def _migrate_whatsapp_hardening(conn) -> None:
     conn.execute("CREATE TABLE IF NOT EXISTS oracle_channel_contacts (transport TEXT NOT NULL, account TEXT NOT NULL, "
                  "peer_id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', relationship TEXT NOT NULL DEFAULT '', "
                  "notes TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL DEFAULT 0, PRIMARY KEY(transport, account, peer_id))")
+    conn.execute("CREATE TABLE IF NOT EXISTS oracle_writing_corrections (wa_message_id INTEGER PRIMARY KEY, transport TEXT NOT NULL, "
+                 "account TEXT NOT NULL, original_text TEXT NOT NULL, learned INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL)")
+    conn.execute("CREATE TABLE IF NOT EXISTS oracle_proactive_items (id INTEGER PRIMARY KEY AUTOINCREMENT, dedupe_key TEXT NOT NULL UNIQUE, "
+                 "kind TEXT NOT NULL, transport TEXT NOT NULL DEFAULT '', account TEXT NOT NULL DEFAULT '', "
+                 "conversation_id TEXT NOT NULL DEFAULT '', source_message_id INTEGER NOT NULL DEFAULT 0, "
+                 "confidence REAL NOT NULL, priority INTEGER NOT NULL, due_at REAL NOT NULL DEFAULT 0, "
+                 "status TEXT NOT NULL DEFAULT 'open', created_at REAL NOT NULL, updated_at REAL NOT NULL, "
+                 "notified_at REAL NOT NULL DEFAULT 0)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_proactive_open ON oracle_proactive_items(status, priority, created_at)")
     conn.execute("CREATE TABLE IF NOT EXISTS oracle_worker_leases (name TEXT PRIMARY KEY, owner TEXT NOT NULL, "
                  "lease_expires REAL NOT NULL, heartbeat REAL NOT NULL, stats_json TEXT NOT NULL DEFAULT '{}')")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_outbound_status ON oracle_wa_outbound(status, sending_started_at)")
@@ -1269,6 +1278,7 @@ SENSITIVE_TABLES = [
     "oracle_workflow_checkpoints", "oracle_model_events", "wa_processed_messages",
     "oracle_channel_events", "oracle_channel_conversations", "oracle_wa_outbound", "oracle_channel_audit",
     "oracle_voice_samples", "oracle_voice_profiles", "oracle_media", "oracle_channel_contacts",
+    "oracle_writing_corrections", "oracle_proactive_items",
 ]
 
 
