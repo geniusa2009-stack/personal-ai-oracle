@@ -190,6 +190,32 @@ def set_message_status(message_id: int, status: str):
     conn.commit()
     conn.close()
 
+def claim_draft_for_send(message_id: int, wa_id: str, body: str) -> bool:
+    """Atomically claim the exact pending draft before any external send attempt.
+
+    Matching the stored recipient, body, direction and pending status prevents a
+    caller from substituting a different recipient or message. The transition to
+    'sending' also prevents concurrent/repeated approvals from dispatching twice.
+    """
+    if not isinstance(message_id, int) or isinstance(message_id, bool) or message_id <= 0:
+        return False
+    if not isinstance(wa_id, str) or not wa_id.strip():
+        return False
+    if not isinstance(body, str) or not body:
+        return False
+    conn = get_conn()
+    try:
+        cur = conn.execute(
+            """UPDATE wa_messages SET status = 'sending'
+               WHERE id = ? AND wa_id = ? AND direction = 'draft'
+                 AND status = 'draft' AND body = ?""",
+            (message_id, wa_id.strip(), body),
+        )
+        conn.commit()
+        return cur.rowcount == 1
+    finally:
+        conn.close()
+
 
 # --------------------------------------------------------------------------
 # الإعدادات (settings)

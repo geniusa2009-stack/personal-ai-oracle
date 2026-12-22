@@ -141,10 +141,15 @@ def send_whatsapp_message(to_wa_id: str, body: str) -> dict:
 
 
 def approve_and_send(message_id: int, wa_id: str, body: str) -> dict:
-    """يُستخدم من واجهة التطبيق للموافقة على مسودّة وإرسالها."""
+    """Send only the exact stored draft, with an atomic one-attempt claim."""
+    if not db.claim_draft_for_send(message_id, wa_id, body):
+        return {
+            "ok": False,
+            "error": "draft_mismatch_or_not_pending",
+        }
     result = send_whatsapp_message(wa_id, body)
-    db.set_message_status(message_id, "sent" if result["ok"] else "failed")
-    if result["ok"]:
+    db.set_message_status(message_id, "sent" if result.get("ok") else "failed")
+    if result.get("ok"):
         db.log_wa_message(wa_id, "out", body, "sent")
     return result
 
