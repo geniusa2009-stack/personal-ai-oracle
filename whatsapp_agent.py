@@ -145,28 +145,23 @@ def generate_reply(text: str, contact: dict, history: list = None, conversation_
 
 
 # --------------------------------------------------------------------------
-# 2) الإرسال عبر Cloud API
+# 2) الإرسال: كل رسالة خارجة تمر عبر channel_layer فقط
 # --------------------------------------------------------------------------
-def send_whatsapp_message(to_wa_id: str, body: str) -> dict:
-    token = os.environ.get("WA_ACCESS_TOKEN", "")
-    phone_id = os.environ.get("WA_PHONE_NUMBER_ID", "")
-    if not token or not phone_id:
-        return {"ok": False, "error": "WA_ACCESS_TOKEN / WA_PHONE_NUMBER_ID غير مضبوطين"}
-    url = f"https://graph.facebook.com/{GRAPH_API_VERSION}/{phone_id}/messages"
-    payload = {"messaging_product": "whatsapp", "to": to_wa_id,
-               "type": "text", "text": {"body": body}}
-    try:
-        r = requests.post(url, headers=_headers(token), data=json.dumps(payload), timeout=30)
-        r.raise_for_status()
-        return {"ok": True, "response": r.json()}
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
-
-
 def approve_and_send(message_id: int, wa_id: str = None, body: str = None) -> dict:
     """Owner approval of a stored draft. Recipient and text come from the stored draft only; any caller-supplied
     wa_id/body that differs is rejected (see channel_layer.approve_and_send)."""
     return channel_layer.approve_and_send(message_id, wa_id, body)
+
+
+def approve_edited_draft(message_id: int, wa_id: str, shown_body: str, edited_body: str) -> dict:
+    """Owner approval from a screen where the draft can be edited: rebind the draft to the new text first, then approve
+    exactly that text. Without the rebind the edited text is (correctly) rejected as a content mismatch."""
+    if edited_body != shown_body:
+        try:
+            channel_layer.revise_draft(message_id, edited_body, owner_authorized=True)
+        except channel_layer.ChannelError:
+            return {"ok": False, "error": "draft_not_editable"}
+    return channel_layer.approve_and_send(message_id, wa_id, edited_body)
 
 
 # --------------------------------------------------------------------------

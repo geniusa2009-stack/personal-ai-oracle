@@ -527,7 +527,7 @@ with tab_wa:
                               value=d["body"], key=f"draft_{d['id']}", height=90)
         bc1, bc2 = st.columns([1, 4])
         if bc1.button("📤 وافق وأرسل", key=f"send_{d['id']}"):
-            res = whatsapp_agent.approve_and_send(d["id"], d["wa_id"], edited)
+            res = whatsapp_agent.approve_edited_draft(d["id"], d["wa_id"], d["body"], edited)
             if res.get("ok"):
                 st.success("اتبعت ✅"); st.rerun()
             else:
