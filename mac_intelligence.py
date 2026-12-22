@@ -26,7 +26,18 @@ ALLOWED_POLICY_KEYS = frozenset({
     "version", "owner_full_access", "trusted_workspaces", "auto_allow_tools",
     "auto_run_commands", "allowed_applications",
     "allow_screen_capture", "allow_admin_operations",
+    "peekaboo_enabled", "peekaboo_executable", "peekaboo_request_timeout_seconds",
+    "allow_background_interaction", "allow_foreground_interaction",
+    "allow_external_ai_image_analysis", "allow_app_window_mutation",
+    "allow_dialog_actions", "allow_destructive_operations",
 })
+# Peekaboo permissions are separate, explicit owner grants. None is implied by owner_full_access
+# except screen observation (matching the existing screen.* behaviour).
+PEEKABOO_BOOLEAN_KEYS = (
+    "peekaboo_enabled", "allow_background_interaction", "allow_foreground_interaction",
+    "allow_external_ai_image_analysis", "allow_app_window_mutation", "allow_dialog_actions",
+    "allow_destructive_operations",
+)
 
 
 class PolicyConfigurationError(ValueError):
@@ -52,6 +63,9 @@ def _load_policy() -> dict[str, Any]:
             "allowed_applications": [],
             "allow_screen_capture": False,
             "allow_admin_operations": False,
+            **{key: False for key in PEEKABOO_BOOLEAN_KEYS},
+            "peekaboo_executable": "",
+            "peekaboo_request_timeout_seconds": 30,
         }
     try:
         if path.stat().st_size > MAX_POLICY_BYTES:
@@ -78,6 +92,17 @@ def _load_policy() -> dict[str, Any]:
             data[key] = False
         if not isinstance(data[key], bool):
             raise PolicyConfigurationError(f"{key} must be true or false.")
+    for key in PEEKABOO_BOOLEAN_KEYS:
+        if key not in data:
+            data[key] = False
+        if not isinstance(data[key], bool):
+            raise PolicyConfigurationError(f"{key} must be true or false.")
+    data.setdefault("peekaboo_executable", "")
+    if not isinstance(data["peekaboo_executable"], str):
+        raise PolicyConfigurationError("peekaboo_executable must be an absolute path string.")
+    timeout = data.setdefault("peekaboo_request_timeout_seconds", 30)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 1 <= timeout <= 120:
+        raise PolicyConfigurationError("peekaboo_request_timeout_seconds must be between 1 and 120.")
     if any(not isinstance(item, str) or not item.strip() for item in data["trusted_workspaces"]):
         raise PolicyConfigurationError("trusted_workspaces must contain non-empty path strings.")
     if any(not isinstance(item, str) for item in data["auto_allow_tools"]):
@@ -148,6 +173,8 @@ def authorize_workspace_action(tool_id: str, payload: dict[str, Any]) -> dict[st
             import command_safety
             if command_safety.command_may_delete(payload.get("command")):
                 return {"allowed": False, "reason": "explicit_approval_required"}
+        if tool_id.startswith("desktop."):
+            return {"allowed": False, "reason": "use_authorize_desktop_action"}
         if tool_id in {"screen.inspect", "screen.status", "screen.click", "screen.type_text", "screen.scroll"}:
             if not (policy.get("allow_screen_capture", False) or policy.get("owner_full_access", False)):
                 return {"allowed": False, "reason": "screen_access_disabled_in_local_policy"}
@@ -200,6 +227,67 @@ def authorize_remote_action(tool_id: str, payload: dict[str, Any]) -> dict[str, 
     if not decision.get("allowed"):
         return decision
     return {"allowed": True, "reason": decision["reason"]}
+
+
+def peekaboo_settings() -> dict[str, Any]:
+    """Launch settings for the Peekaboo child process, from the owner's local policy only."""
+    policy = _load_policy()
+    return {
+        "executable": policy["peekaboo_executable"],
+        "foreground_granted": policy["allow_foreground_interaction"],
+        "timeout": float(policy["peekaboo_request_timeout_seconds"]),
+    }
+
+
+def authorize_desktop_action(classification: Any) -> dict[str, Any]:
+    """Local owner policy for Peekaboo-backed ``desktop.*`` tools. Called before any dispatch.
+
+    ``classification`` comes from ``peekaboo_mcp.classify``.  Order matters: deletion approval is
+    checked first and can never be granted by any flag here.
+    """
+    try:
+        policy = _load_policy()
+    except PolicyConfigurationError:
+        return {"allowed": False, "reason": "invalid_local_policy"}
+    c = classification
+    # Deletion always needs the existing exact one-time owner approval; Peekaboo is not a route around it.
+    if c.deletion_suspected:
+        return {"allowed": False, "reason": "explicit_approval_required"}
+    if not policy["peekaboo_enabled"]:
+        return {"allowed": False, "reason": "peekaboo_disabled_in_local_policy"}
+    if c.external_ai:
+        if not policy["allow_external_ai_image_analysis"]:
+            return {"allowed": False, "reason": "external_ai_image_analysis_disabled"}
+        return {"allowed": True, "reason": "owner_enabled_external_ai_image_analysis"}
+    if c.foreground and not policy["allow_foreground_interaction"]:
+        return {"allowed": False, "reason": "foreground_interaction_not_granted"}
+    if c.captures_screen and not (policy["allow_screen_capture"] or policy["owner_full_access"]):
+        return {"allowed": False, "reason": "screen_access_disabled_in_local_policy"}
+    if c.mutation:
+        if not policy["allow_background_interaction"]:
+            return {"allowed": False, "reason": "background_interaction_not_granted"}
+        if c.app_window_mutation and not policy["allow_app_window_mutation"]:
+            return {"allowed": False, "reason": "app_window_mutation_not_granted"}
+        if c.dialog_action and not policy["allow_dialog_actions"]:
+            return {"allowed": False, "reason": "dialog_actions_not_granted"}
+    if c.destructive and not policy["allow_destructive_operations"]:
+        return {"allowed": False, "reason": "destructive_operations_not_granted"}
+    return {"allowed": True, "reason": "owner_enabled_desktop_control"}
+
+
+def get_peekaboo_status() -> dict[str, Any]:
+    try:
+        policy = _load_policy()
+    except PolicyConfigurationError:
+        return {"status": "invalid_policy"}
+    return {
+        "status": "enabled" if policy["peekaboo_enabled"] else "disabled",
+        "tested_peekaboo_version": "4.9.12",
+        "executable_configured": bool(policy["peekaboo_executable"]),
+        "foreground_interaction": bool(policy["allow_foreground_interaction"]),
+        "external_ai_image_analysis": bool(policy["allow_external_ai_image_analysis"]),
+        "deletion": "always_requires_explicit_owner_approval",
+    }
 
 
 def owner_full_access_enabled() -> bool:

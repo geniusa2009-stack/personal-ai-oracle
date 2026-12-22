@@ -321,8 +321,15 @@ def _execute_step(
             })
         return result
 
-    if tool_id.startswith(("local.", "web.", "screen.")):
+    if tool_id.startswith(("local.", "web.", "screen.", "desktop.")):
         is_cloud_runtime = os.environ.get("ORACLE_RUNTIME_MODE", "local").strip().lower() == "cloud"
+        if tool_id.startswith("desktop.") and is_cloud_runtime:
+            # Remote-to-local dispatch of Peekaboo tools is not wired (cloud_agent.py allowlist); fail closed.
+            return {
+                "tool_id": tool_id, "name": step["tool"]["name"],
+                "status": "blocked", "input": "",
+                "result": "Peekaboo desktop tools run only on the Mac itself; remote dispatch is not enabled.",
+            }
         if tool_id.startswith("local.") and is_cloud_runtime and tool_id == "local.delete_path":
             return {
                 "tool_id": tool_id, "name": step["tool"]["name"],
@@ -380,7 +387,7 @@ def _execute_step(
                         "status": "error",
                         "result": f"Mac agent unavailable or remote task failed: {type(exc).__name__}: {str(exc)[:700]}",
                     }
-        elif tool_id.startswith(("local.", "screen.")):
+        elif tool_id.startswith(("local.", "screen.", "desktop.")):
             result = local_tools.execute(tool_id, step["input"])
         else:
             result = web_browser.execute(tool_id, step["input"])
@@ -510,17 +517,24 @@ def _run_core(
                     workflow_scope,
                     workflow_id,
                     step_index,
-                    step["tool_id"],
+                    # The ledger only accepts local.*/web.*/feature:N IDs; record desktop.* as local.desktop_*.
+                    ("local." + step["tool_id"].replace(".", "_", 1)
+                     if step["tool_id"].startswith("desktop.") else step["tool_id"]),
                     step["input"],
                 )
             except Exception:
                 # The trace store is observability, not a dependency for task execution.
                 pass
-        result = _execute_step(
-            step,
-            task=task,
-            memory_scope=memory_scope,
-        )
+        if step["tool_id"].startswith("desktop."):
+            import peekaboo_mcp
+            with peekaboo_mcp.correlation_context(workflow_id, step_index):
+                result = _execute_step(step, task=task, memory_scope=memory_scope)
+        else:
+            result = _execute_step(
+                step,
+                task=task,
+                memory_scope=memory_scope,
+            )
         if workflow_id and workflow_scope:
             try:
                 import workflow_ledger
@@ -578,6 +592,9 @@ def _run_core(
 
         results.append(result)
         used_tool_calls.add(step["call_signature"])
+        if result.get("status") == "uncertain":
+            # Unknown outcome of a desktop mutation: stop planning further steps; never replay it.
+            break
 
     if not results:
         if clarifying_question:

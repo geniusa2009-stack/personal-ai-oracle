@@ -233,3 +233,14 @@ directed relationships, searching the saved graph context, and running Deep
 Research directly from the dashboard. Workflow history remains digest-only;
 Knowledge Graph records are explicitly user-entered (the system does not silently
 infer or save relationships from private conversations).
+
+
+## Peekaboo native desktop integration
+
+Oracle's planned native desktop provider is Peekaboo (MIT), maintained separately upstream at https://github.com/openclaw/Peekaboo. The integration contract and security review are in [docs/integrations/peekaboo.md](docs/integrations/peekaboo.md).
+
+The intended architecture keeps Oracle as planner, owner-policy authority, cloud/Mac coordinator, audit layer and durable workflow ledger. Peekaboo supplies macOS-native screen observation, Accessibility-based UI inspection, window/menu/dialog/app operations, targeted input, keyboard chords and drag operations over its MCP stdio interface.
+
+**Status: adapter implemented, not yet physically verified.** `peekaboo_mcp.py` is a real MCP stdio client (tested only against a fake MCP server and the upstream v4.9.12 source) exposed through Oracle-owned `desktop.*` tools. It is **off by default**: the owner must set `peekaboo_enabled` and an absolute `peekaboo_executable` in `~/.personal_ai_oracle/mac_intelligence.json`, plus separate grants for background interaction, foreground interaction, app/window mutation, dialog actions, destructive operations and external AI image analysis. Deletion always requires the existing exact owner approval and is never granted by these flags. Remote (cloud-to-Mac) dispatch of `desktop.*` tools is not enabled. The existing `screen.*` tools are unchanged. Peekaboo is not installed by this repository; no real-runtime or TCC-permission verification has been done. See [docs/integrations/peekaboo.md](docs/integrations/peekaboo.md) for the verified tool list, policy keys and limitations.
+
+Upstream v4.9.12 requires macOS 15+. The npm MCP package requires Node.js 22+. macOS Screen Recording, Accessibility and Event Synthesizing permissions remain controlled by TCC. AI image analysis can send screen content to the configured provider and must remain separately opt-in.
