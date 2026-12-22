@@ -110,9 +110,23 @@ def register_tool(spec: ToolSpec, *, scope: str = "system", actor: str = "oracle
     prior = _REGISTRY.get(spec.tool_id)
     _REGISTRY[spec.tool_id] = spec
     if prior is None or prior.effects != spec.effects or prior.capability != spec.capability:
-        record_policy_change(scope, "tool_registered", spec.tool_id, {
+        change = (scope, "tool_registered", spec.tool_id, {
             "capability": spec.capability, "effects": sorted(spec.effects), "source": spec.source,
-        }, actor=actor)
+        }, actor)
+        if scope == "system" and actor == "oracle":
+            _PENDING.append(change)        # builtin registration happens at import: record on first real gateway use
+        else:
+            record_policy_change(*change[:4], actor=actor)
+
+
+_PENDING: list[tuple] = []
+
+
+def flush_pending_registrations() -> None:
+    """Write builtin registrations deferred from import time. Importing a module never touches the database."""
+    while _PENDING:
+        change = _PENDING.pop(0)
+        _write_policy_change(*change[:4], actor=change[4])
 
 
 def declare_mcp_tool(server: str, name: str, effects: set[str] | frozenset[str], *, scope: str,
@@ -298,6 +312,11 @@ def verify_audit() -> tuple[bool, list[str]]:
 
 def record_policy_change(scope: str, change_type: str, subject: str, detail: dict[str, Any],
                          *, actor: str = "owner") -> int:
+    flush_pending_registrations()
+    return _write_policy_change(scope, change_type, subject, detail, actor=actor)
+
+
+def _write_policy_change(scope: str, change_type: str, subject: str, detail: dict[str, Any], *, actor: str) -> int:
     init_database()
     conn = get_conn()
     try:
@@ -322,6 +341,7 @@ def record_policy_change(scope: str, change_type: str, subject: str, detail: dic
 
 
 def list_policy_changes(scope: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+    flush_pending_registrations()
     init_database()
     conn = get_conn()
     try:
@@ -373,6 +393,7 @@ def _agent_ceiling(agent_id: str, scope: str) -> tuple[frozenset[str] | None, st
 # --------------------------------------------------------------------------------------- decision
 def authorize(req: Request) -> Verdict:
     """Decide a request. Approval-tier operations return AWAITING_APPROVAL with a bound approval id."""
+    flush_pending_registrations()
     invocation_id = uuid.uuid4().hex
     scope = (req.scope or "").strip()
     explain: list[str] = []

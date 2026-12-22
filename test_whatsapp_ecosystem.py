@@ -126,7 +126,8 @@ def test_delivery_status_updates_the_outbound_record(fake, reply):
     d = one_draft()
     out = whatsapp_agent.approve_and_send(d["id"])
     assert out["ok"] and out["external_id"] == "wamid.out1"
-    status = {"entry": [{"changes": [{"value": {"statuses": [{"id": "wamid.out1", "status": "delivered"}]}}]}]}
+    status = {"entry": [{"changes": [{"value": {"metadata": {"phone_number_id": "acct"},
+                                                "statuses": [{"id": "wamid.out1", "status": "delivered"}]}}]}]}
     whatsapp_agent.handle_incoming(status)
     whatsapp_agent.handle_incoming(status)  # replay is a no-op
     conn = database.get_conn()
@@ -192,16 +193,24 @@ def test_expired_draft_cannot_be_sent(fake, reply):
 
 
 def test_unknown_recipient_is_refused_unless_owner_opens_it(fake):
-    mid = cl.create_draft("201555555555", "hello")["draft_id"]
+    mid = cl.create_draft("201555555555", "hello", account="acct")["draft_id"]
     assert cl.approve_and_send(mid)["error"] == "recipient_not_allowed"
     assert fake.sent == []
+    cl.authorize_recipient("meta_cloud", "acct", "201555555555", owner_authorized=True)
+    assert cl.approve_and_send(mid)["ok"]
 
 
-def test_legacy_draft_without_binding_is_bound_to_stored_row_at_approval(fake):
-    db.log_wa_message("201000000001", "in", "hi", "received")
+def test_legacy_draft_without_binding_is_refused_until_owner_binds_it_explicitly(fake):
+    db.log_wa_message("201000000001", "in", "hi", "received")          # legacy history: no account, authorizes nothing
     mid = db.log_wa_message("201000000001", "draft", "legacy reply", "draft")
-    assert whatsapp_agent.approve_and_send(mid)["ok"]
-    assert fake.sent == [("201000000001", "legacy reply")]
+    assert whatsapp_agent.approve_and_send(mid)["error"] == "legacy_draft_account_unknown"
+    assert fake.sent == []
+    with pytest.raises(cl.ChannelError):
+        cl.adopt_legacy_draft(mid, "meta_cloud", "acct")                  # not the owner
+    cl.adopt_legacy_draft(mid, "meta_cloud", "acct", owner_authorized=True)
+    assert whatsapp_agent.approve_and_send(mid)["error"] == "recipient_not_allowed"   # still needs account-scoped authorization
+    cl.authorize_recipient("meta_cloud", "acct", "201000000001", owner_authorized=True)
+    assert whatsapp_agent.approve_and_send(mid)["ok"] and fake.sent == [("201000000001", "legacy reply")]
 
 
 def test_unknown_outcome_is_never_auto_resent_and_needs_owner(fake, reply):
@@ -212,8 +221,8 @@ def test_unknown_outcome_is_never_auto_resent_and_needs_owner(fake, reply):
     assert whatsapp_agent.approve_and_send(d["id"])["error"] == "draft_not_pending"
     assert len(fake.sent) == 1
     with pytest.raises(cl.ChannelError):
-        cl.resolve_unknown(d["id"], "not_sent")                       # not the owner
-    cl.resolve_unknown(d["id"], "not_sent", owner_authorized=True)
+        cl.resolve_unknown(d["id"], "not_sent", transport="meta_cloud", account="acct", recipient=d["wa_id"])   # not the owner
+    cl.resolve_unknown(d["id"], "not_sent", transport="meta_cloud", account="acct", recipient=d["wa_id"], owner_authorized=True)
     assert db.list_wa_messages(status="failed")
 
 
@@ -230,7 +239,7 @@ def test_auto_send_is_downgraded_to_draft_without_allowlist_and_works_with_it(fa
     monkeypatch.setenv("WA_AUTO_REPLY", "send")
     whatsapp_agent.handle_incoming(meta_payload("w1"))
     assert fake.sent == [] and len(db.list_wa_messages(status="draft")) == 1
-    monkeypatch.setenv("WA_AUTO_SEND_ALLOWLIST", "201000000002")
+    monkeypatch.setenv("WA_AUTO_SEND_ALLOWLIST", "meta_cloud:acct:201000000002")
     out = whatsapp_agent.handle_incoming(meta_payload("w2", sender="201000000002"))
     assert out[0]["mode"] == "send" and fake.sent == [("201000000002", "تمام يا صاحبي")]
 
@@ -278,14 +287,14 @@ def test_meta_unconfigured_and_local_rate_limit(monkeypatch):
 
 def test_bridge_is_loopback_only_signed_and_declares_only_its_capabilities():
     with pytest.raises(cl.ChannelError):
-        cl.BridgeTransport("http://192.168.1.5:9000", "s")
+        cl.BridgeTransport("http://192.168.1.5:9000", "s", "a")
     with pytest.raises(cl.ChannelError):
-        cl.BridgeTransport("https://example.com", "s")
-    b = cl.BridgeTransport("http://127.0.0.1:9000", "bridge-secret")
+        cl.BridgeTransport("https://example.com", "s", "a")
+    b = cl.BridgeTransport("http://127.0.0.1:9000", "bridge-secret", "a")
     assert b.supports("send_text") and not b.supports("group_metadata") and not b.supports("delivery_status")
     raw = b'{"event":"message"}'
     assert b.verify(raw, b.sign(raw)) and not b.verify(raw + b" ", b.sign(raw)) and not b.verify(raw, "")
-    assert not cl.BridgeTransport("http://localhost:1", "").verify(raw, "")
+    assert not cl.BridgeTransport("http://localhost:1", "", "a").verify(raw, "")
 
 
 def test_bridge_events_flow_through_the_same_pipeline_and_groups_are_closed_by_default(reply):
@@ -373,7 +382,11 @@ def test_memory_deletion_needs_owner_and_stays_in_scope():
 
 def test_agent_can_draft_through_gateway_but_has_no_send_tool_and_groups_stay_closed(fake):
     conv = make_conv("201000000001")
-    agent = agent_system.create_agent(SCOPE, "wa-agent", "writer", "draft replies", ["channel.draft", "channel.read"])
+    agent = agent_system.create_agent(SCOPE, "wa-agent", "writer", "draft replies",
+                                      ["channel.draft", "channel.read", "channel.account.meta_cloud.acct"])
+    unbound = agent_system.create_agent(SCOPE, "unbound", "writer", "no account", ["channel.draft", "channel.read", "channel.*"])
+    refused = gw.invoke(gw.Request("channel.draft", {"conversation_id": conv, "body": "x"}, SCOPE, actor="agent", agent_id=unbound))
+    assert "agent_access_denied" in json.dumps(refused) and db.list_wa_messages(status="draft") == []
     v = gw.invoke(gw.Request("channel.draft", {"conversation_id": conv, "body": "تمام"}, SCOPE, actor="agent", agent_id=agent))
     assert v["status"] != "blocked" and fake.sent == []
     assert len(db.list_wa_messages(status="draft")) == 1
