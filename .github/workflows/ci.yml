@@ -27,8 +27,28 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pytest
+          python -m pip install -r requirements.txt pytest -c requirements.lock
       - name: Compile Python modules
         run: python -m compileall -q .
       - name: Run test suite
         run: python -m pytest -q
+
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Known vulnerabilities in pinned dependencies
+        run: |
+          python -m pip install pip-audit==2.10.0
+          # CVE-2026-137940 (Pillow ImageMath): no fixed release yet; Oracle never calls ImageMath.
+          grep -v 'sys_platform == "darwin"\|python_version < ' requirements.lock > pinned.txt
+          pip-audit -r pinned.txt --no-deps --disable-pip --ignore-vuln CVE-2026-137940
+      - name: Secrets committed by mistake
+        run: |
+          ! git grep -nE '(sk-[A-Za-z0-9_-]{32,}|AIza[0-9A-Za-z_-]{35}|ghp_[A-Za-z0-9]{36}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)' -- . ':!test_*'
