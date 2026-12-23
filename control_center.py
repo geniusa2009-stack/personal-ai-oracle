@@ -17,12 +17,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 import notifications
 import oracle_contracts as contracts
+import mcp_api
 import speech_api
 
 PORT = int(os.environ.get("ORACLE_CONTROL_CENTER_PORT", "8765"))
 WEB = Path(__file__).resolve().parent / "web" / "control_center"
 ASSETS = {"": "index.html", "app.js": "app.js", "app.css": "app.css", "voice.js": "voice.js",
-          "voice-capture.js": "voice-capture.js", "studio.js": "studio.js"}
+          "voice-capture.js": "voice-capture.js", "studio.js": "studio.js", "mcp.js": "mcp.js"}
 
 
 def token_path() -> Path:
@@ -87,6 +88,7 @@ def create_app(token: str | None = None) -> FastAPI:
             raise HTTPException(401, "owner token required")
 
     api = [Depends(owner)]
+    mcp_api.register(app, api)
     app.state.voice = speech_api.register(app, api)        # before /api/{workspace}, which would catch /api/voice
 
     @app.get("/api/overview", dependencies=api)

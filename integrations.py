@@ -38,7 +38,7 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability("channel_adapters", f"{_MIRA}; {_GOTO}", "partial", "channel_layer:get_transport",
                note="Meta Cloud and a loopback bridge only"),
     Capability("mcp_broker", _GOTO, "partial", "capability_gateway:declare_mcp_tool",
-               note="owner lists servers and tools in a file; stdio client tested with a stand-in; no discovery UI"),
+               note="owner registers servers in a file, activates reviewed tools; stdio only; tested with a stand-in"),
     Capability("specialist_agents", _AETHON, "partial", "agent_system:delegate", note="pre-existing; nothing added"),
     Capability("voice", "Oracle (independent); whisper.cpp (MIT) as optional runtime", "partial",
                "speech_api:register", note="local whisper.cpp measured on synthetic speech; real speech untested"),
