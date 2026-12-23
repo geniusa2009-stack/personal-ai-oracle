@@ -17,6 +17,7 @@ import hashlib
 import json
 import math
 import re
+import sqlite3
 import time
 from collections import Counter
 from typing import Any
@@ -158,9 +159,50 @@ def build_profile(content_type: str = "general", *, min_samples: int = 2) -> dic
         conn.close()
 
 
+def save_profile(content_type: str, sample_ids: list[int]) -> int:
+    """Store a new immutable version built from exactly these samples."""
+    conn = _conn()
+    try:
+        marks = ",".join("?" * len(sample_ids))
+        rows = conn.execute(f"SELECT id,text FROM oracle_voice_samples WHERE id IN ({marks})", sample_ids).fetchall()
+        ver = (conn.execute("SELECT COALESCE(MAX(version),0) v FROM oracle_voice_profiles WHERE content_type=?",
+                            (content_type,)).fetchone()["v"]) + 1
+        conn.execute(
+            "INSERT INTO oracle_voice_profiles(content_type,version,metrics_json,sample_ids_json,created_at) VALUES(?,?,?,?,?)",
+            (content_type, ver, json.dumps(_aggregate([r["text"] for r in rows]), ensure_ascii=False),
+             json.dumps([r["id"] for r in rows]), _now()))
+        conn.commit()
+        return ver
+    finally:
+        conn.close()
+
+
+def profile_versions(content_type: str) -> list[int]:
+    conn = _conn()
+    try:
+        return [r["version"] for r in conn.execute(
+            "SELECT version FROM oracle_voice_profiles WHERE content_type=? ORDER BY version", (content_type,)).fetchall()]
+    finally:
+        conn.close()
+
+
+def activate_profile(content_type: str, version: int, *, owner_authorized: bool) -> None:
+    """Choose which version is used. This is also how an earlier one is restored."""
+    if not owner_authorized:
+        raise VoiceError("only the owner can choose the active writing profile")
+    if version not in profile_versions(content_type):
+        raise VoiceError("no such profile version")
+    db.set_setting(f"voice_profile_active:{content_type}", str(version))
+
+
 def get_profile(content_type: str = "general", version: int | None = None) -> dict[str, Any] | None:
     conn = _conn()
     try:
+        if version is None:
+            try:
+                version = int(db.get_setting(f"voice_profile_active:{content_type}") or "") or None
+            except (ValueError, sqlite3.Error):
+                version = None
         for ct in ((content_type, "general") if content_type != "general" else ("general",)):
             if version is not None and ct == content_type:
                 row = conn.execute("SELECT * FROM oracle_voice_profiles WHERE content_type=? AND version=?", (ct, version)).fetchone()

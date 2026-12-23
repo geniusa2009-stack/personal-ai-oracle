@@ -501,6 +501,8 @@ def _migrate_whatsapp_hardening(conn) -> None:
                  "PRIMARY KEY (server, tool))")
     conn.execute("CREATE TABLE IF NOT EXISTS oracle_mcp_calls (server TEXT NOT NULL, tool TEXT NOT NULL, "
                  "status TEXT NOT NULL, ms INTEGER NOT NULL, at REAL NOT NULL)")
+    conn.execute("CREATE TABLE IF NOT EXISTS oracle_eval_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, "
+                 "version TEXT NOT NULL, detail TEXT NOT NULL)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_proactive_open ON oracle_proactive_items(status, priority, created_at)")
     conn.execute("CREATE TABLE IF NOT EXISTS oracle_worker_leases (name TEXT PRIMARY KEY, owner TEXT NOT NULL, "
                  "lease_expires REAL NOT NULL, heartbeat REAL NOT NULL, stats_json TEXT NOT NULL DEFAULT '{}')")
@@ -1294,7 +1296,7 @@ SENSITIVE_TABLES = [
     "oracle_voice_samples", "oracle_voice_profiles", "oracle_media", "oracle_channel_contacts",
     "oracle_writing_corrections", "oracle_proactive_items", "oracle_notifications",
     "oracle_speaker_samples", "oracle_speaker_profiles",
-    "oracle_mcp_tools", "oracle_mcp_calls",
+    "oracle_mcp_tools", "oracle_mcp_calls", "oracle_eval_runs",
 ]
 
 
