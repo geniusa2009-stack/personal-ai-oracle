@@ -14,7 +14,7 @@ from db import get_conn
 KINDS = ("external", "agent", "device", "integration")
 CATEGORIES = ("fact", "preference", "goal", "project", "decision", "execution_result", "error_solution", "skill",
               "agent", "workflow", "relationship", "file", "repository", "graph", "writing_style", "conversations",
-              "journal")
+              "journal", "tool_results")
 MODELS = "models"              # the one "external" subject: outside AI services
 
 

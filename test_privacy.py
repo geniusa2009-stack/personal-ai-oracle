@@ -141,3 +141,21 @@ def test_owner_rules_only_take_access_away():
     assert oracle_memory.recall(SCOPE, "falcon goal")
     with pytest.raises(ValueError):
         permissions.set_rule("external", "models", "fact", True, owner_authorized=False)
+
+
+def test_more_identifiers_are_hidden_and_come_back():
+    red = privacy.Redaction()
+    text = "path /Users/somebody/x server 10.1.2.3 password: hunter22 db postgres://u:p4ss@host/db and ٠١٠٠١٢٣٤٥٦٧"
+    safe = red.hide(text)
+    for secret in ("somebody", "10.1.2.3", "hunter22", "u:p4ss", "٠١٠٠١٢٣٤٥٦٧"):
+        assert secret not in safe
+    assert red.restore(safe) == text and "127.0.0.1" in privacy.Redaction().hide("127.0.0.1")
+
+
+def test_tool_output_goes_to_a_local_model_or_nowhere(monkeypatch):
+    import ai_core
+    import local_models
+    monkeypatch.setenv("ORACLE_DEFAULT_PROVIDER", "openai")
+    monkeypatch.setattr(local_models, "installed", lambda: [])
+    out = ai_core.chat([{"role": "user", "content": "file says: the code is blue"}], private_material=True)
+    assert out.startswith("⚠️") and "tool_results" in out

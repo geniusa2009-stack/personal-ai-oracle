@@ -52,6 +52,19 @@ def _chosen(key: str) -> str:
         return ""
 
 
+PRIVATE_SOURCES = ("local.", "screen.", "desktop.", "mac.", "memory.", "mcp.")     # not the public web
+
+
+def from_this_mac(tool_id: object) -> bool:
+    return str(tool_id or "").startswith(PRIVATE_SOURCES)
+
+
+def may_share_tool_results() -> bool:
+    """May what tools read on this Mac be put in a request to an outside model?"""
+    import privacy
+    return privacy.may_send("tool_results", local=False)
+
+
 def default_provider_name() -> str:
     named = os.environ.get("ORACLE_DEFAULT_PROVIDER", "").strip() or _chosen("model_provider") or "openrouter"
     return named.lower()
@@ -249,8 +262,13 @@ def chat(
     memory_scope: str | None = None,
     response_format: dict | None = None,
     agent_role: str | None = None,
+    private_material: bool = False,
 ) -> str:
-    """Run one AI request through the shared memory, profile, router and provider layers."""
+    """Run one AI request through the shared memory, profile, router and provider layers.
+
+    ``private_material``: the messages hold what tools read on this Mac. Unless the owner released "tool_results",
+    such a request is answered by a local model, or not at all.
+    """
     try:
         if agent_role:
             import agent_profiles
@@ -283,6 +301,12 @@ def chat(
 
         selected_provider = (provider_name or default_provider_name()).strip().lower()
         selected_key = api_key
+        if private_material and selected_provider != "ollama" and not may_share_tool_results():
+            import local_models
+            local = local_models.installed()
+            if not local:
+                return "⚠️ tool output stays on this Mac: release \"tool_results\" or install a local model"
+            selected_provider, selected_key, requested_model = "ollama", None, local[0]["name"]
         if selected_provider == "openrouter":
             selected_key = selected_key or os.environ.get("OPENROUTER_API_KEY", "")
         if selected_provider == "openrouter" and not selected_key:

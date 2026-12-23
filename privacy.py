@@ -27,6 +27,10 @@ _LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 _PATTERNS = (
     ("KEY", re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{30,}|"
                        r"xox[baprs]-[A-Za-z0-9-]{10,})|(?<=Bearer )[A-Za-z0-9._~+/=-]{16,}")),
+    ("SECRET", re.compile(r"(?i)(?:(?<=password: )|(?<=password=)|(?<=token=)|(?<=secret=)|(?<=api_key=)|"
+                          r"(?<=كلمة السر: )|(?<=الباسورد: ))[^\s&\"',;\[]{4,}|(?<=://)[^/\s:@]+:[^/\s@]+(?=@)")),
+    ("USER", re.compile(r"(?<=/Users/)[^/\s\"']+|(?<=/home/)[^/\s\"']+")),
+    ("IP", re.compile(r"(?<![\w.])(?!127\.|0\.0\.0\.0)(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")),
     ("EMAIL", re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")),
     ("IBAN", re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?\b")),
     ("NUMBER", re.compile(r"(?<![\w.])\+?\d(?:[ ()-]?\d){8,18}(?![\w.])")),
@@ -91,8 +95,9 @@ def _names() -> list[str]:
             conn.close()
     except sqlite3.Error:
         return []
-    return sorted({r["name"].strip() for r in rows if r["name"] and r["name"] != r["wa_id"]
-                   and len(r["name"].strip()) >= 3}, key=len, reverse=True)
+    full = {r["name"].strip() for r in rows if r["name"] and r["name"] != r["wa_id"] and len(r["name"].strip()) >= 3}
+    first = {name.split()[0] for name in full if len(name.split()) > 1 and len(name.split()[0]) >= 4}
+    return sorted(full | first, key=len, reverse=True)
 
 
 class Redaction:

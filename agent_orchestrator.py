@@ -98,6 +98,10 @@ def _build_next_step(
         return {"step": None, "clarifying_question": ""}
 
     local = ai_core.default_provider_name() == "ollama"
+    if not local and completed_results and not ai_core.may_share_tool_results():
+        completed_results = [{"tool_id": r.get("tool_id"), "status": r.get("status"),
+                              "result": "(kept on this Mac)"} if ai_core.from_this_mac(r.get("tool_id")) else r
+                             for r in completed_results]
     if local:
         tools = planning_tools.shortlist(task, tools)
         tool_catalog = planning_tools.compact(tools)
@@ -680,6 +684,7 @@ def _run_core(
         task_type="reasoning",
         memory_scope=memory_scope,
         agent_role="reviewer",
+        private_material=any(ai_core.from_this_mac(item.get("tool_id")) for item in results),
     )
     if not answer or answer.startswith(("⚠️", "(تعذّر")):
         answer = "\n".join(
