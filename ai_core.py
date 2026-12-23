@@ -43,8 +43,18 @@ def system_prompt(mode: str = "friendly", instruction: str = "") -> str:
     return BASE + persona + extra
 
 
+def _chosen(key: str) -> str:
+    """The owner's choice made in the Control Center. The environment still wins."""
+    try:
+        from db import get_setting
+        return str(get_setting(key, "") or "").strip()
+    except Exception:
+        return ""
+
+
 def default_provider_name() -> str:
-    return os.environ.get("ORACLE_DEFAULT_PROVIDER", "openrouter").strip().lower()
+    named = os.environ.get("ORACLE_DEFAULT_PROVIDER", "").strip() or _chosen("model_provider") or "openrouter"
+    return named.lower()
 
 
 def default_model_name(provider_name: str | None = None) -> str:
@@ -56,7 +66,8 @@ def default_model_name(provider_name: str | None = None) -> str:
         "ollama": "OLLAMA_MODEL",
     }
     explicit = os.environ.get("ORACLE_DEFAULT_MODEL", "").strip()
-    return explicit or os.environ.get(env_names.get(provider_name, ""), "").strip() or (
+    chosen = _chosen("model_name") if provider_name == _chosen("model_provider") else ""
+    return explicit or os.environ.get(env_names.get(provider_name, ""), "").strip() or chosen or (
         OpenRouterProvider.DEFAULT_MODEL if provider_name == "openrouter" else ""
     )
 

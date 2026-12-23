@@ -149,7 +149,15 @@ def _deps_state(conn, scope: str, deps: list[str]) -> str:
     return state
 
 
-def claim_next(scope: str, worker_id: str, *, lease_seconds: int = LEASE_SECONDS) -> dict[str, Any] | None:
+_OUTPUTS: dict[str, str] = {}      # what the last step returned, for review in this process only; never stored
+
+
+def last_output(task_id: str) -> str:
+    return _OUTPUTS.pop(task_id, "")
+
+
+def claim_next(scope: str, worker_id: str, *, lease_seconds: int = LEASE_SECONDS,
+               only: str = "") -> dict[str, Any] | None:
     """Atomically lease the oldest runnable task (deps complete, not delayed, no live lease)."""
     init_database()
     conn = get_conn()
@@ -161,6 +169,8 @@ def claim_next(scope: str, worker_id: str, *, lease_seconds: int = LEASE_SECONDS
                AND not_before<=? AND (lease_owner='' OR lease_expires<?) ORDER BY created_at""",
             (scope, now, now)).fetchall()
         for row in rows:
+            if only and row["task_id"] != only:
+                continue
             state = _deps_state(conn, scope, json.loads(row["deps_json"]))
             if state == "blocked":
                 if row["status"] != "blocked":
@@ -247,6 +257,8 @@ def run_task(scope: str, task: dict[str, Any], worker_id: str) -> dict[str, Any]
             return get_task(scope, task_id) or {}
         if current["agent_id"]:
             import agent_system
+            if agent_system.out_of_time(scope, current["agent_id"]):
+                return _stop(scope, task_id, "failed", "agent_time_budget_exhausted")
             if not agent_system.spend_step(scope, current["agent_id"]):
                 return _stop(scope, task_id, "failed", "agent_step_budget_exhausted")
         workflow_ledger.begin_step(scope, current["workflow_id"], ledger_idx, tool_id, data)
@@ -265,6 +277,11 @@ def run_task(scope: str, task: dict[str, Any], worker_id: str) -> dict[str, Any]
             task_id=task_id, skill_capabilities=skill_caps))
         status = str(result.get("status", "unknown")).lower()
         ms = int((time.monotonic() - started) * 1000)
+        _OUTPUTS[task_id] = str(result.get("result", ""))[:12_000]
+        while len(_OUTPUTS) > 50:
+            _OUTPUTS.pop(next(iter(_OUTPUTS)))
+        if current["agent_id"]:
+            agent_system.spend_time(scope, current["agent_id"], ms / 1000)
         entry = {"i": idx, "status": status, "tool_id": tool_id, "result_digest": _digest(result.get("result", "")),
                  "invocation_id": result.get("invocation_id", "")}
         results = current["results"] + [entry]
@@ -371,8 +388,8 @@ def _complete(scope: str, task: dict[str, Any]) -> dict[str, Any]:
     return get_task(scope, task["task_id"]) or {}
 
 
-def run_next(scope: str, worker_id: str) -> dict[str, Any] | None:
-    task = claim_next(scope, worker_id)
+def run_next(scope: str, worker_id: str, *, only: str = "") -> dict[str, Any] | None:
+    task = claim_next(scope, worker_id, only=only)
     return run_task(scope, task, worker_id) if task else None
 
 

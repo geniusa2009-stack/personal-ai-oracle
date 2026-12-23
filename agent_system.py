@@ -76,6 +76,46 @@ def spend_step(scope: str, agent_id: str) -> bool:
         conn.close()
 
 
+def spend_time(scope: str, agent_id: str, seconds: float) -> None:
+    conn = get_conn()
+    try:
+        conn.execute("UPDATE oracle_agents SET seconds_used=seconds_used+? WHERE agent_id=? AND scope=?",
+                     (max(0.0, seconds), agent_id, scope))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def out_of_time(scope: str, agent_id: str) -> bool:
+    agent = get_agent(scope, agent_id)
+    return bool(agent and agent["time_budget_s"] and agent["seconds_used"] >= agent["time_budget_s"])
+
+
+def set_limits(scope: str, agent_id: str, *, time_budget_s: int = 0, memory_mb: int = 0) -> None:
+    """Seconds of work the agent may use in all, and the largest local model it may load. 0 means no limit."""
+    if not (0 <= time_budget_s <= 86_400 and 0 <= memory_mb <= 1_000_000):
+        raise AgentError("limits are out of range")
+    init_database()
+    conn = get_conn()
+    try:
+        _agent(conn, scope, agent_id)
+        conn.execute("UPDATE oracle_agents SET time_budget_s=?, memory_mb=? WHERE agent_id=?",
+                     (time_budget_s, memory_mb, agent_id))
+        _event(conn, scope, agent_id, "limits", {"time_budget_s": time_budget_s, "memory_mb": memory_mb})
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def record(scope: str, agent_id: str, event: str, detail: dict[str, Any]) -> None:
+    conn = get_conn()
+    try:
+        _event(conn, scope, agent_id, event, detail)
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _event(conn, scope: str, agent_id: str, event: str, detail: dict[str, Any] | None = None) -> None:
     conn.execute("INSERT INTO oracle_agent_events(agent_id,scope,event,detail_json,created_at) VALUES(?,?,?,?,?)",
                  (agent_id, scope, event, json.dumps(detail or {}, sort_keys=True), _now()))

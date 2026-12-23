@@ -510,7 +510,9 @@ def _migrate_whatsapp_hardening(conn) -> None:
         if have and column not in have:
             conn.execute(f"ALTER TABLE knowledge_relations ADD COLUMN {column} {kind}")
     have = {r[1] for r in conn.execute("PRAGMA table_info(oracle_agents)").fetchall()}
-    for column, kind in (("step_budget", "INTEGER NOT NULL DEFAULT 100"), ("steps_used", "INTEGER NOT NULL DEFAULT 0")):
+    for column, kind in (("step_budget", "INTEGER NOT NULL DEFAULT 100"), ("steps_used", "INTEGER NOT NULL DEFAULT 0"),
+                         ("time_budget_s", "INTEGER NOT NULL DEFAULT 0"), ("seconds_used", "REAL NOT NULL DEFAULT 0"),
+                         ("memory_mb", "INTEGER NOT NULL DEFAULT 0")):
         if have and column not in have:
             conn.execute(f"ALTER TABLE oracle_agents ADD COLUMN {column} {kind}")
     conn.execute("CREATE TABLE IF NOT EXISTS oracle_identity (id INTEGER PRIMARY KEY AUTOINCREMENT, category TEXT NOT NULL, "

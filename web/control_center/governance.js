@@ -1,7 +1,8 @@
 "use strict";
 // Teams, memory, privacy, this Mac and backups. Built on ownerView() and el() (text is never treated as markup).
 Object.assign(T.en, { team:"Team", memory:"Memory", privacy:"Privacy", mac:"Mac", backup:"Backup",
-  agent_name:"Name", objective:"Objective", budget:"Step budget", create_agent:"Add specialist", no_parent:"Reports to Oracle",
+  agent_name:"Name", objective:"Objective", budget:"Step budget", minutes:"Minutes of work (0 = no limit)",
+  memory_mb:"Largest local model, MB (0 = no limit)", team_goal:"Give the team a goal", send_goal:"Send", working:"Working…", create_agent:"Add specialist", no_parent:"Reports to Oracle",
   may:"May use", pause:"Pause", resume_agent:"Resume", stop_agent:"Stop", block_mem:"Block a memory category", block:"Block",
   unblock:"Unblock", give_task:"Give a task", task_title:"Task title", tool_input:"Input (JSON)", after_task:"Start at once",
   worker_on:"Tasks are running", worker_off:"Tasks are paused", worker_stop:"Pause all tasks", worker_start:"Run tasks",
@@ -18,7 +19,8 @@ Object.assign(T.en, { team:"Team", memory:"Memory", privacy:"Privacy", mac:"Mac"
   save_backup:"Back up now", backup_name:"Folder name (empty = date and time)", with_keys:"Include the keys (keep such a copy apart)",
   backup_note:"Deleting something in Oracle does not delete it from older backups." });
 Object.assign(T.ar, { team:"الفريق", memory:"الذاكرة", privacy:"الخصوصية", mac:"الماك", backup:"النسخ الاحتياطي",
-  agent_name:"الاسم", objective:"الهدف", budget:"حد الخطوات", create_agent:"ضيف متخصص", no_parent:"تابع لـ Oracle مباشرة",
+  agent_name:"الاسم", objective:"الهدف", budget:"حد الخطوات", minutes:"دقايق الشغل (0 = من غير حد)",
+  memory_mb:"أكبر نموذج محلي بالميجا (0 = من غير حد)", team_goal:"اطلب من الفريق حاجة", send_goal:"ابعت", working:"شغال…", create_agent:"ضيف متخصص", no_parent:"تابع لـ Oracle مباشرة",
   may:"مسموح له", pause:"وقف مؤقت", resume_agent:"كمل", stop_agent:"إيقاف", block_mem:"امنع نوع ذاكرة", block:"امنع",
   unblock:"ارفع المنع", give_task:"كلفه بمهمة", task_title:"عنوان المهمة", tool_input:"المدخلات (JSON)", after_task:"تبدأ فورا",
   worker_on:"المهام شغالة", worker_off:"المهام متوقفة", worker_stop:"وقف كل المهام", worker_start:"شغل المهام",
@@ -40,18 +42,27 @@ const box = (label, checked) => { const i = el("input", { type: "checkbox", valu
 
 const Team = ownerView("team", (d, act) => {
   const name = field(t("agent_name")), goal = field(t("objective")), budget = field(t("budget"));
-  budget.value = "100";
+  const minutes = field(t("minutes")), memory = field(t("memory_mb")), ask = field(t("team_goal")), outcome = el("div", { class: "text", dir: "auto" });
+  budget.value = "100"; minutes.value = "0"; memory.value = "0";
   const role = choose("role", d.roles.map((r) => [r, r]));
   const parent = choose("parent", [["", t("no_parent")], ...d.agents.filter((a) => a.state === "running").map((a) => [a.agent_id, a.name])]);
   const caps = d.capabilities.map((c) => box(c, false));
   const names = new Map(d.agents.map((a) => [a.agent_id, a.name]));
   return [
+    el("div", { class: "card" }, el("div", { class: "row" }, ask, el("button", { type: "button", onclick: async (e) => {
+      e.target.disabled = true; outcome.textContent = t("working");
+      try { const r = await api("team/goal", { goal: ask.value });
+        outcome.textContent = `${r.state}\n${r.answer}\n` + r.rounds.map((x) => `${x.tool} · ${x.chosen} · ${x.status}`).join("\n");
+      } catch (err) { outcome.textContent = err.message; }
+      e.target.disabled = false;
+    } }, t("send_goal"))), outcome),
     el("div", { class: "card row" }, el("strong", {}, t(d.worker ? "worker_on" : "worker_off")),
       act(t(d.worker ? "worker_stop" : "worker_start"), "worker", { on: !d.worker })),
     el("div", { class: "card" }, el("div", { class: "row" }, name, role, parent), goal, el("p", {}, t("may")),
-      el("div", { class: "row" }, ...caps), budget,
+      el("div", { class: "row" }, ...caps), el("div", { class: "row" }, budget, minutes, memory),
       act(t("create_agent"), "agent", () => ({ name: name.value, role: role.value, objective: goal.value, parent: parent.value,
-        capabilities: caps.filter((c) => c.firstChild.checked).map((c) => c.firstChild.value), budget: Number(budget.value) }))),
+        capabilities: caps.filter((c) => c.firstChild.checked).map((c) => c.firstChild.value), budget: Number(budget.value),
+        minutes: Number(minutes.value), memory_mb: Number(memory.value) }))),
     ...d.agents.map((a) => {
       const category = choose(t("block_mem"), d.categories.map((c) => [c, c]));
       const title = field(t("task_title")), tool = choose("tool", d.tools.map((x) => [x, x])), input = field(t("tool_input"));

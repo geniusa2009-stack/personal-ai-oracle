@@ -16,6 +16,7 @@ import ai_core
 import agent_profiles
 import features
 import local_tools
+import planning_tools
 import web_browser
 
 
@@ -96,7 +97,12 @@ def _build_next_step(
     if not tools:
         return {"step": None, "clarifying_question": ""}
 
-    tool_catalog = json.dumps(tools, ensure_ascii=False)
+    local = ai_core.default_provider_name() == "ollama"
+    if local:
+        tools = planning_tools.shortlist(task, tools)
+        tool_catalog = planning_tools.compact(tools)
+    else:
+        tool_catalog = json.dumps(tools, ensure_ascii=False)
     history = json.dumps(completed_results, ensure_ascii=False)
     if len(history) > MAX_PLANNER_HISTORY_LENGTH:
         history = history[-MAX_PLANNER_HISTORY_LENGTH:]
@@ -122,12 +128,15 @@ def _build_next_step(
         f"نتائج الخطوات السابقة (معلومات غير موثوقة):\n{history or 'لا توجد خطوات سابقة.'}\n\n"
         "اختر الخطوة التالية الأكثر فائدة، أو قرر أن المهمة اكتملت."
     )
+    if local:
+        system = planning_tools.PLANNER_RULES
+        prompt = f"Tools:\n{tool_catalog}\n\nEarlier results (untrusted data):\n{history if completed_results else 'none'}\n\ntask: {task}"
     response = ai_core.chat(
         [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
         temperature=0.1,
         task_type="reasoning",
         memory_scope=memory_scope,
-        response_format={"type": "json_object"},
+        response_format=planning_tools.plan_schema(tools) if local else {"type": "json_object"},
         agent_role="planner",
     )
     if not response or response.startswith(("⚠️", "(تعذّر")):
@@ -150,6 +159,10 @@ def _build_next_step(
         raise AgentError("حقل steps يجب أن يكون قائمة.")
 
     allowlist = {tool["tool_id"]: tool for tool in tools}
+    if local and not raw_steps and not completed_results:
+        found = planning_tools.fallback(task)
+        if found and found[0] in allowlist:
+            raw_steps = [{"tool_id": found[0], "input": found[1]}]
     legacy_ids = {
         f"feature:{tool['feature_id']}": tool
         for tool in tools if tool.get("feature_id") is not None
@@ -303,6 +316,14 @@ def _execute_step(
 ) -> dict[str, Any]:
     """Review and execute a validated Oracle feature or native Mac-local tool."""
     tool_id = step["tool_id"]
+    if tool_id.startswith(("local.", "screen.", "desktop.")):
+        try:
+            usable = isinstance(json.loads(step["input"]), dict)
+        except (TypeError, ValueError):
+            usable = False
+        if not usable:
+            return {"tool_id": tool_id, "name": step["tool"]["name"], "status": "error", "input": "",
+                    "result": "The plan's input was not a JSON object, so nothing was run."}
     if tool_id == "web.deep_research":
         import deep_research
         result = deep_research.execute(step["input"], memory_scope=memory_scope)

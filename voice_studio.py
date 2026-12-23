@@ -435,6 +435,9 @@ class Cloner:
         self.engine, self.used, self.idle = None, 0.0, 300.0
         self.timer: threading.Timer | None = None
         recognizer.sharer = self
+        if loader is None:
+            import local_models
+            local_models.holds("voice", self.unload)
 
     def speak(self, text: str, profile_id: str, cfg: dict[str, Any]) -> bytes:
         if problem := self.status(cfg):
@@ -443,6 +446,9 @@ class Cloner:
         with self.recognizer.lock:
             self.recognizer.unload()
             free, need = self.recognizer.memory(), MODEL["needs_free_mb"]
+            if self.engine is None and 0 < free < need + 500:
+                self.recognizer.evict_llm()
+                free = self.recognizer.memory()
             if (self.engine is None and 0 < free < need) or self.recognizer.critical():
                 self.unload()
                 raise SpeechError(f"not enough free memory for voice cloning (needs ~{need} MB, {free} MB available)")

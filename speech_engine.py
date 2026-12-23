@@ -336,6 +336,11 @@ class Recognizer:
         self.lock = threading.RLock()
         self.backend, self.key, self.used, self.idle = None, "", 0.0, 300.0
         self.sharer = None                   # another large model (the cloned voice) that can be evicted
+        self.evict_llm = lambda: None        # and the local language model, when this is the real recognizer
+        if loader is None:
+            import local_models
+            self.evict_llm = local_models.unload
+            local_models.holds("speech", self.unload)
         self.timer: threading.Timer | None = None
 
     def plan(self, cfg: dict[str, Any] | None = None) -> str:
@@ -361,6 +366,8 @@ class Recognizer:
                 self.unload()
                 if self.sharer and 0 < self.memory() < CATALOG[key].ram_mb + HEADROOM_MB:
                     self.sharer.unload()
+                if 0 < self.memory() < CATALOG[key].ram_mb + HEADROOM_MB:
+                    self.evict_llm()
                 if self.critical():
                     raise SpeechError("the Mac is critically short of memory; close some apps and try again")
                 self.backend, self.key = self.loader(CATALOG[key]), key

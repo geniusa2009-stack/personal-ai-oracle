@@ -12,17 +12,22 @@ from pydantic import BaseModel, ConfigDict, Field
 
 import agent_profiles
 import agent_system
+import ai_core
 import backup
 import capability_gateway as gateway
 import database
 import db
 import durable_tasks
+import llm_provider
+import local_models
 import mac_system
 import memory
 import oracle_contracts as contracts
 import oracle_memory
 import permissions
 import privacy
+import speech_engine
+import team as team_work
 
 BACKUPS = Path("~/OracleBackups")
 CAPABILITY_CHOICES = ("fs.read", "fs.write", "memory.read", "memory.write", "web.read", "system.read",
@@ -40,6 +45,17 @@ class NewAgent(Strict):
     capabilities: list[str] = Field(max_length=20)
     budget: int = 100
     parent: str = Field(default="", max_length=40)
+    minutes: int = 0
+    memory_mb: int = 0
+
+
+class Goal(Strict):
+    goal: str = Field(max_length=2000)
+
+
+class ModelChoice(Strict):
+    provider: str = Field(max_length=20)
+    model: str = Field(default="", max_length=100)
 
 
 class AgentChange(Strict):
@@ -140,9 +156,37 @@ def register(app: FastAPI, guards: list) -> None:
 
     @app.post("/api/team/agent", dependencies=guards)
     def agent(body: NewAgent):
-        return {"id": safely(lambda: agent_system.create_agent(
-            scope(), body.name, body.role, body.objective, body.capabilities, parent_agent_id=body.parent,
-            step_budget=body.budget))}
+        def make():
+            if not (0 <= body.minutes <= 1440 and 0 <= body.memory_mb <= 1_000_000):
+                raise ValueError("limits are out of range")
+            agent_id = agent_system.create_agent(scope(), body.name, body.role, body.objective, body.capabilities,
+                                                 parent_agent_id=body.parent, step_budget=body.budget)
+            agent_system.set_limits(scope(), agent_id, time_budget_s=body.minutes * 60, memory_mb=body.memory_mb)
+            return agent_id
+        return {"id": safely(make)}
+
+    @app.post("/api/team/goal", dependencies=guards)
+    def goal(body: Goal):
+        return safely(lambda: team_work.handle(scope(), body.goal))
+
+    @app.get("/api/models", dependencies=guards)
+    def models():
+        return {"provider": ai_core.default_provider_name(), "model": db.get_setting("model_name", ""),
+                "providers": llm_provider.configured_provider_names(), "local": local_models.installed(),
+                "loaded": local_models.loaded(), "free_mb": speech_engine.available_mb()}
+
+    @app.post("/api/models", dependencies=guards)
+    def choose(body: ModelChoice):
+        if body.provider not in ("ollama", "openrouter", "openai", "gemini"):
+            raise HTTPException(409, "unknown provider")
+        db.set_setting("model_provider", body.provider)
+        db.set_setting("model_name", body.model.strip())
+        return {"ok": True}
+
+    @app.post("/api/models/unload", dependencies=guards)
+    def unload():
+        local_models.unload()
+        return {"ok": True}
 
     @app.post("/api/team/state", dependencies=guards)
     def state(body: AgentChange):

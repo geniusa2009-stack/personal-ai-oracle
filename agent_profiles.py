@@ -40,6 +40,15 @@ def _env_first(*names: str) -> str | None:
     return None
 
 
+def _owner_choice() -> str:
+    """The provider the owner picked in the Control Center."""
+    try:
+        from db import get_setting
+        return str(get_setting("model_provider", "") or "").strip().lower() or "openrouter"
+    except Exception:
+        return "openrouter"
+
+
 def resolve_profile(role: str) -> dict[str, Any]:
     """Resolve a named agent role to a provider/model/temperature profile."""
     normalized = (role or "").strip().lower()
@@ -51,7 +60,7 @@ def resolve_profile(role: str) -> dict[str, Any]:
         f"{prefix}_PROVIDER",
         f"ORACLE_PROVIDER_{task_type.upper()}",
         "ORACLE_DEFAULT_PROVIDER",
-    ) or "openrouter"
+    ) or _owner_choice()
     provider_model_env = {
         "openrouter": "OPENROUTER_MODEL",
         "openai": "OPENAI_MODEL",

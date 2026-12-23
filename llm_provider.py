@@ -239,7 +239,8 @@ def build_provider(name: str, *, api_key: str | None = None) -> LLMProvider:
         )
 
     if provider_name == "ollama":
-        return OpenAICompatibleProvider(
+        from local_models import OllamaProvider
+        return OllamaProvider(
             name="ollama",
             base_url=os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1"),
             api_key=os.environ.get("OLLAMA_API_KEY", "ollama"),
