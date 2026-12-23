@@ -602,6 +602,12 @@ def test_ai_core_injects_only_explicit_memories_from_requested_scope(monkeypatch
     memory.write_memory("Prefers concise Egyptian Arabic", "preference", "user:owner", "manual")
     memory.write_memory("Private fact for another scope", "fact", "user:other", "manual")
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    # an outside model sees private memory only once the owner releases that category
+    import permissions
+    import privacy
+    db.init_db()
+    privacy.set_mode("authorized", owner_authorized=True)
+    permissions.set_rule("external", "models", "preference", True, owner_authorized=True)
 
     with patch.object(ai_core.OpenRouterProvider, "chat", return_value="answer") as chat:
         result = ai_core.chat(

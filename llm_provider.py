@@ -20,6 +20,8 @@ from urllib.parse import urljoin
 
 import requests
 
+import privacy
+
 
 class LLMProvider(Protocol):
     def chat(
@@ -87,9 +89,10 @@ class OpenAICompatibleProvider:
         response_format: Mapping[str, object] | None = None,
     ) -> str:
         self._ensure_configured()
+        safe, redaction = self._guarded(messages)
         payload = {
             "model": model or self.model,
-            "messages": list(messages),
+            "messages": safe,
             "temperature": temperature,
         }
         if response_format is not None:
@@ -110,7 +113,8 @@ class OpenAICompatibleProvider:
                 )
             if not isinstance(content, str):
                 raise OracleProviderError(f"provider {self.name} returned non-text content")
-            return content.strip()
+            content = content.strip()
+            return redaction.restore(content, as_json=response_format is not None) if redaction else content
         except OracleProviderError:
             raise
         except requests.RequestException as exc:
@@ -125,12 +129,24 @@ class OpenAICompatibleProvider:
         model: str | None = None,
     ) -> Iterator[str]:
         self._ensure_configured()
+        safe, redaction = self._guarded(messages)
         payload = {
             "model": model or self.model,
-            "messages": list(messages),
+            "messages": safe,
             "stream": True,
             "temperature": temperature,
         }
+        chunks = self._chunks(payload)
+        yield from redaction.restore_stream(chunks) if redaction else chunks
+
+    def _guarded(self, messages: Sequence[dict]):
+        """The owner's privacy policy, applied where every model request leaves."""
+        try:
+            return privacy.guard(self.url, messages)
+        except privacy.PrivacyError as exc:
+            raise OracleProviderError(str(exc)) from exc
+
+    def _chunks(self, payload: dict) -> Iterator[str]:
         try:
             with requests.post(
                 self.url,

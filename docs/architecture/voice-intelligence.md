@@ -125,3 +125,10 @@ settings. Run `python control_center.py`.
 | Confirm notifications actually appear | The owner's check of the test notification |
 | Better commitment detection than phrase matching | A model, with an evaluation set |
 | APScheduler and ntfy from the directive | Not used; decide whether either is still wanted |
+
+## Egyptian tuning, measured 2026-12-23
+24 clips (12 Egyptian sentences, two computer voices: macOS Majed and the local VoiceTut). Character error 5-7%, word
+error 25-29%, mostly spelling variants and dropped short words. An Egyptian initial prompt, beam size 5 and both
+together changed nothing measurable, so none was adopted. What was fixed: misheard forms of "what's waiting for me"
+now reach the status command. A real gain probably needs an Egyptian fine-tuned model (a new download) and recordings
+of a person; computer voices cannot show accent accuracy.

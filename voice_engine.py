@@ -263,7 +263,8 @@ def style_context(content_type: str = "general", *, refresh_entries: bool = True
                 break
     finally:
         conn.close()
-    shown = [r["text"][:EXEMPLAR_CHARS] for r in ex if r]
+    import privacy
+    shown = [r["text"][:EXEMPLAR_CHARS] for r in ex if r] if privacy.may_send("writing_style") else []
     if shown:
         lines.append("أمثلة قصيرة من كتابته (للأسلوب فقط، مش للنسخ):\n" + "\n---\n".join(shown))
     return "\n".join(lines)

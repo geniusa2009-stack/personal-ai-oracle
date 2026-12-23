@@ -28,6 +28,7 @@ from urllib.parse import urlparse
 
 import database
 import db
+import permissions
 
 GRAPH_API_VERSION = os.environ.get("WA_GRAPH_API_VERSION", "v21.0")
 DRAFT_TTL_SECONDS = int(os.environ.get("WA_DRAFT_TTL_HOURS", "24")) * 3600
@@ -933,6 +934,9 @@ def _dispatch(message_id: int, approved_by: str, claim: tuple[str, str] | None =
         if err:
             conn.rollback()
             return _emit(err, message_id)
+        if permissions.covers(permissions.blocked("integration", "whatsapp"), "message.send"):
+            conn.rollback()
+            return {"ok": False, "error": "owner_permission"}
         token = uuid.uuid4().hex
         # The send intent is persisted BEFORE the external call, under an attempt token only this call holds.
         _set_outbound(conn, ob["id"], message_id, "sending", attempt_token=token, sending_started_at=_now(),
@@ -1063,7 +1067,8 @@ def contact_context(conversation_id: str, query: str, *, limit: int = 4) -> str:
     if conv is None or not conv["agent_access"]:
         return ""
     scope = memory_scope(conversation_id, conv["kind"])
-    block = oracle_memory.context_block(scope, query)
+    import privacy
+    block = oracle_memory.context_block(scope, query) if privacy.may_send("conversations") else ""
     audit("agent", "memory_read", conversation_id, scope=scope, returned=bool(block))
     return block
 

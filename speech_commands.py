@@ -124,7 +124,7 @@ class Conversation:
         if re.match(r"(approve|send it|confirm|yes send|deny|وافق|ابعت|ابعتها|اكد)\b", plain):
             return self._reply(lang, "screen_only", _T[lang]["screen"])
         if re.search(r"(what s|what is|anything) (pending|waiting)|\bbrief(ing)? me\b|^(oracle )?((give me|what s|what is) )?((my|the) )?(status|briefing)$|"
-                     r"(ايه اللي|في ايه) مستني|\b(ايه|اي)\b.*مستني|مستني\w* (ايه|اي)\b|عندي ايه|ملخص (اليوم|النهارده)", plain):
+                     r"(ايه اللي|في ايه) مستني|^(\S+ )?\S*مستنيني( \S+){0,2}$|\b(ايه|اي)\b.*مستني|مستني\w* (ايه|اي)\b|عندي ايه|ملخص (اليوم|النهارده)", plain):
             counts = contracts.overview()["counts"]
             return self._reply(lang, "status", _T[lang]["status"].format(**counts))
         if content := _after(text, r"(remember that|remember|افتكر ان|افتكر|خلي بالك ان)\b"):
@@ -227,7 +227,7 @@ class Conversation:
         try:
             if local:       # call Ollama directly: no fallback to a hosted or paid provider, and memory stays here
                 provider = llm_provider.build_provider("ollama")
-                said = provider.chat(ai_core._messages_with_memory(messages, contracts.owner_scope()))
+                said = provider.chat(ai_core._messages_with_memory(messages, contracts.owner_scope(), local=True))
             else:           # an outside service gets the spoken words only, never stored memories
                 said = ai_core.chat(messages)
         except llm_provider.OracleProviderError as exc:

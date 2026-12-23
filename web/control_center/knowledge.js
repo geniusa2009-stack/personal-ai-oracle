@@ -26,7 +26,7 @@ function ownerView(workspace, render) {                 // shared plumbing: post
     try { note(""); await post(path, typeof data === "function" ? data() : data); await redraw(); note(`${t("done")} ✓`); }
     catch (e) { note(`${t("failed")}: ${e.message}`); }
   } }, label);
-  async function redraw() { panel.replaceChildren(...render(await api(workspace), act)); }
+  async function redraw() { panel.replaceChildren(...render(await api(workspace), act).filter(Boolean)); }
   return { async content() {
     if (!panel || panelLang !== lang) { panel = el("div", {}); panelLang = lang; await redraw(); }
     return { data: { panel: lang }, nodes: [panel] };

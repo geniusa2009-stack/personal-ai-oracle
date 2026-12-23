@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
 
 import execution_policy
+import permissions
 from database import init_database
 from db import get_conn
 
@@ -450,6 +451,20 @@ def authorize(req: Request) -> Verdict:
     if req.skill_capabilities is not None and not _within(req.skill_capabilities, cls.capability):
         explain.append(f"skill does not declare {cls.capability}")
         return done(DENY, "skill_lacks_capability", cls)
+
+    # 1b. the owner's own rules: they only take access away
+    family = req.tool_id.split(".")[0]
+    subjects = [("integration", {"mcp": "mcp:" + req.tool_id.split(".")[1] if "." in req.tool_id else "mcp",
+                                 "web": "web_browser", "desktop": "mac_control", "screen": "mac_control", "mac": "mac_control",
+                                 "local": "local_computer"}.get(family, family))]
+    if req.agent_id:
+        subjects.append(("agent", req.agent_id))
+    if req.actor == "cloud":
+        subjects.append(("device", "cloud"))
+    for kind, subject in subjects:
+        if permissions.covers(permissions.blocked(kind, subject), cls.capability):
+            explain.append(f"the owner's rule blocks {cls.capability} for {kind} {subject}")
+            return done(DENY, "owner_permission", cls)
 
     # 2. cloud jobs: the Mac's own policy applies again before anything runs
     if req.actor == "cloud" and req.tool_id.startswith(("local.", "screen.", "desktop.")):

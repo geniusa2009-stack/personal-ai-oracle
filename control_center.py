@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import threading
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
@@ -18,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 import notifications
 import oracle_contracts as contracts
 import evaluation
+import governance_api
 import knowledge_api
 import mcp_api
 import speech_api
@@ -25,7 +27,8 @@ import speech_api
 PORT = int(os.environ.get("ORACLE_CONTROL_CENTER_PORT", "8765"))
 WEB = Path(__file__).resolve().parent / "web" / "control_center"
 ASSETS = {"": "index.html", "app.js": "app.js", "app.css": "app.css", "voice.js": "voice.js",
-          "voice-capture.js": "voice-capture.js", "studio.js": "studio.js", "mcp.js": "mcp.js", "learning.js": "learning.js", "knowledge.js": "knowledge.js"}
+          "voice-capture.js": "voice-capture.js", "studio.js": "studio.js", "mcp.js": "mcp.js", "learning.js": "learning.js", "knowledge.js": "knowledge.js",
+          "governance.js": "governance.js"}
 
 
 def token_path() -> Path:
@@ -93,6 +96,7 @@ def create_app(token: str | None = None) -> FastAPI:
     mcp_api.register(app, api)
     evaluation.register(app, api)
     knowledge_api.register(app, api)
+    governance_api.register(app, api)
     app.state.voice = speech_api.register(app, api)        # before /api/{workspace}, which would catch /api/voice
 
     @app.get("/api/overview", dependencies=api)
@@ -149,5 +153,7 @@ if __name__ == "__main__":
     import uvicorn
     app = create_app()
     notifications.start_thread(scope=contracts.owner_scope())
+    threading.Thread(target=governance_api.run_tasks, args=(threading.Event(), contracts.owner_scope()),
+                     name="oracle-tasks", daemon=True).start()
     print(f"Oracle Control Center: http://127.0.0.1:{PORT}\nOwner token file: {token_path()}")
     uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")

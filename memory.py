@@ -189,6 +189,33 @@ def retrieve_memories(
     return [entry[2] for entry in scored[:limit]]
 
 
+def shareable_ids(ids: list[int]) -> set[int]:
+    """Which of these the owner marked as fine to show an outside service."""
+    if not ids:
+        return set()
+    conn = get_conn()
+    try:
+        marks = ",".join("?" * len(ids))
+        return {r["id"] for r in conn.execute(
+            f"SELECT id FROM memories WHERE sensitivity='shareable' AND id IN ({marks})", ids).fetchall()}
+    finally:
+        conn.close()
+
+
+def set_sensitivity(memory_id: int, scope: str, sensitivity: str) -> bool:
+    """Owner decision: whether an outside service may ever be shown this memory."""
+    if sensitivity not in ("private", "shareable"):
+        raise MemoryValidationError("sensitivity must be private or shareable")
+    conn = get_conn()
+    try:
+        done = conn.execute("UPDATE memories SET sensitivity=? WHERE id=? AND scope=?",
+                            (sensitivity, memory_id, scope)).rowcount == 1
+        conn.commit()
+        return done
+    finally:
+        conn.close()
+
+
 def delete_memory(memory_id: int, scope: str) -> bool:
     """Hard-delete one memory only from the supplied owning scope."""
     scope = _validate_identifier(scope, "scope", MAX_SCOPE_LENGTH)

@@ -66,6 +66,11 @@ def _search_ddg(query: str, max_results: int) -> list:
 def web_search(query: str, max_results: int = 5) -> list:
     """يُرجع قائمة نتائج موحّدة: title, url, snippet, source. لا يرمي استثناءً أبداً."""
     try:
+        import permissions
+        import privacy
+        query = privacy.outbound_query(query)
+        if not query or permissions.covers(permissions.blocked("integration", "web_search"), "web.search"):
+            return []
         if os.environ.get("TAVILY_API_KEY"):
             return _search_tavily(query, max_results)
         return _search_ddg(query, max_results)

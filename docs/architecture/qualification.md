@@ -11,10 +11,10 @@
 | 6 Learning | First slice | Small synthetic suites | No response-quality or hallucination evaluation |
 | 7 Knowledge graph | First slice | Synthetic data | No semantic retrieval or extraction from conversations |
 | 8 Identity | First slice | Synthetic data | Voice path and agents do not read it |
-| 9 Mac intelligence | Exists from earlier work | Fake providers; code audit below | No display, notification or background-service control; live control not re-verified |
-| 10 Specialist teams | First slice | Scenario 4, `test_agent_teams.py` | No screen or chat to create a team; no automatic specialist choice or evidence-based result review; no time or memory budgets |
+| 9 Mac intelligence | Extended | Displays and services read on the real Mac; changes tested with stand-ins; one real test notification | Resolution change and service control never run for real; no access to other apps' notifications |
+| 10 Specialist teams | Screen and worker added | `test_governance.py`, browser check | One tool per task from the screen; no automatic specialist choice or evidence-based review; no time or memory budgets |
 | 11 End to end | 8 scenarios pass | `test_e2e_qualification.py` | Stand-ins only |
-| 12 Production | Started | Backup copy tested | [Setup and recovery](../setup-and-recovery.md) and [inventory](dependency-inventory.md) written; restore never drilled; nothing checked against real services; no dependency pins or security scan |
+| 12 Production | Started | Recovery drill passes on a temporary database | No drill on the real data; no dependency pins or security scan; most real services unchecked |
 
 ## Mac control audit (read from the code)
 
@@ -25,7 +25,8 @@
 | Clipboard | Read and write verbs, gated |
 | Files, developer commands, processes, system information | `local.*` tools with approvals |
 | Stale-target detection, before/after check, uncertain outcomes | In `desktop_router.py` |
-| Displays, notifications, background services | **Missing** |
+| Displays, background services, posting notifications | `mac_system.py`, every change needs approval |
+| Reading or clearing other apps' notifications | **Not possible through any macOS API** |
 
 ## Specialist teams
 
@@ -42,6 +43,18 @@ workers can run independent tasks at once, but Oracle does not start a worker po
 Scenario limits: 2 uses a scripted planner and no audio; 6 covers a missing server and recognition model only; 8
 simulates a crash inside one process.
 
-## Open decision for the owner
+## Privacy and permissions
 
-`ai_core.py` adds matching private memories to prompts for the configured model, which may be an outside service.
+See [privacy.md](privacy.md). The default is now `redacted`: private memory no longer reaches an outside model.
+
+## Real integrations checked
+
+| Real thing | What was checked |
+|---|---|
+| whisper.cpp, VoiceTut | Transcription and synthesis on computer voices |
+| Firebase CLI's MCP server, signed out | Handshake; 19 tools discovered, all blocked |
+| Official MCP registry, DuckDuckGo search | One generic query each |
+| CoreGraphics, launchctl, macOS notifications | Read displays and services; posted one notification |
+
+Not checked: a language model (Ollama is installed with no models), WhatsApp or Meta, Peekaboo and MacWork control,
+the cloud control plane, any signed-in MCP tool call.

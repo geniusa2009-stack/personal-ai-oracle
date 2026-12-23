@@ -28,6 +28,8 @@ from typing import Any, Callable
 import capability_gateway as gateway
 import knowledge_graph
 import memory as base
+import permissions
+import privacy
 from database import init_database
 from db import get_conn
 
@@ -276,6 +278,10 @@ def recall(scope: str, query: str, *, limit: int = 6, token_budget: int = 1200, 
         rows = conn.execute(sql + " ORDER BY id DESC LIMIT ?", (scope, MAX_CANDIDATES)).fetchall()
     finally:
         conn.close()
+    agent = gateway.current_agent() or _req_agent()
+    if agent:           # categories the owner took away from this agent
+        taken = permissions.blocked("agent", agent)
+        rows = [r for r in rows if not ({"*", "memory:*", "memory:" + r["memory_type"]} & taken)]
     if not rows:
         return []
     q_tokens = _tokens(query)
@@ -389,6 +395,11 @@ def _req_agent() -> str:
 
 def _h_recall(payload: dict[str, Any], scope: str) -> dict[str, Any]:
     items = recall(scope, str(payload.get("query", "")), limit=int(payload.get("limit", 6)))
+    req = gateway.current_request()
+    if req and req.actor in {"orchestrator", "agent"} and not privacy.only_local_models():
+        # these results go into the next prompt of a model that may be outside this computer
+        fine = base.shareable_ids([m["id"] for m in items]) if privacy.mode() != "local_only" else set()
+        items = [m for m in items if m["id"] in fine or privacy.may_send(m["memory_type"], local=False)]
     return {"name": "memory.recall", "status": "success", "result": json.dumps(items, ensure_ascii=False)[:8000]}
 
 

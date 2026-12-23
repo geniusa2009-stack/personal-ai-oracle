@@ -36,7 +36,9 @@ EVALUATED_SOURCES = ("speech_commands.py", "oracle_memory.py", "capability_gatew
 ROUTING = [  # (case, words, expected intent, expected kind of action)
     ("status-en", "What is pending?", "status", ""), ("status-eg", "ايه اللي مستنيني النهارده", "status", ""),
     ("task-ends-status", "start a task to record the Falcon status", "proposal", "run"),
-    ("status-short", "give me my briefing", "status", ""), ("status-misheard", "إي إلي مستنين إي النهار ده", "status", ""), ("stop-en", "be quiet", "interrupt", ""),
+    ("status-short", "give me my briefing", "status", ""), ("status-heard-1", "اللي مستنيني النهار ده", "status", ""),
+    ("status-heard-2", "إليمستنيني نهاردة", "status", ""),
+    ("not-status", "قول لاحمد انه مستنيني تحت", "chat", ""), ("status-misheard", "إي إلي مستنين إي النهار ده", "status", ""), ("stop-en", "be quiet", "interrupt", ""),
     ("stop-eg", "خلاص", "interrupt", ""), ("approve-en", "approve it", "screen_only", ""),
     ("approve-eg", "وافق على الرسالة", "screen_only", ""), ("remember-en", "Remember that the gym opens at six", "remember", ""),
     ("remember-eg", "افتكر ان الميعاد يوم الحد", "remember", ""), ("recall-en", "What do you know about the gym", "recall", ""),

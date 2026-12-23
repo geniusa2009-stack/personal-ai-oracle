@@ -15,9 +15,10 @@ from datetime import datetime
 
 import requests
 
+import ai_core
 import database
+import privacy
 
-OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 # منحنى طاقة افتراضي (ساعة اليوم -> مستوى): high / medium / low
 DEFAULT_ENERGY = {
@@ -62,10 +63,9 @@ def energy_at(minute: int, energy: dict) -> str:
 # --------------------------------------------------------------------------
 def analyze_energy_profile(entries_texts: list = None) -> dict:
     """يقدّر منحنى طاقة لـ24 ساعة. يستخدم AI لو المفتاح متاح، وإلا المنحنى الافتراضي."""
-    key = os.environ.get("OPENROUTER_API_KEY", "")
-    if not key or not entries_texts:
+    # journal entries are private: an outside model sees them only after the owner releases "journal"
+    if not entries_texts or not ai_core.has_key() or not privacy.may_send("journal"):
         return dict(DEFAULT_ENERGY)
-    model = os.environ.get("OPENROUTER_MODEL", "deepseek/deepseek-chat")
     sample = "\n---\n".join(entries_texts[:8])
     prompt = (
         "حلّل اليوميات التالية وقدّر مستوى طاقة الشخص لكل ساعة من اليوم (0..23). "
@@ -73,16 +73,8 @@ def analyze_energy_profile(entries_texts: list = None) -> dict:
         "بقيم high/medium/low لكل الساعات 0 إلى 23.\n\nاليوميات:\n" + sample
     )
     try:
-        r = requests.post(
-            OPENROUTER_URL,
-            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-            data=json.dumps({"model": model, "temperature": 0.2,
-                             "response_format": {"type": "json_object"},
-                             "messages": [{"role": "user", "content": prompt}]}),
-            timeout=90,
-        )
-        r.raise_for_status()
-        content = r.json()["choices"][0]["message"]["content"]
+        content = ai_core.chat([{"role": "user", "content": prompt}], temperature=0.2,
+                               response_format={"type": "json_object"})
         match = re.search(r"\{.*\}", content, re.DOTALL)
         data = json.loads(match.group(0) if match else content)
         out = dict(DEFAULT_ENERGY)

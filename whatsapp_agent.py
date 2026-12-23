@@ -29,6 +29,7 @@ import requests
 
 import ai_core
 import channel_layer
+import privacy
 import voice_engine
 import db
 import database
@@ -108,7 +109,7 @@ def generate_reply(text: str, contact: dict, history: list = None, conversation_
         scholarship_ctx = f"\n\n[معلومات من خبير المنح لتلخيصها بالعامية للمرسل]:\n{info}"
 
     memory_ctx = ""
-    if history:
+    if history and privacy.may_send("conversations"):
         lines = [
             f"المرسِل: {item.get('incoming_message', '')}\nانت: {item.get('smart_reply', '')}"
             for item in history if item.get("incoming_message")
