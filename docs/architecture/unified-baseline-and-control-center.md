@@ -1,5 +1,7 @@
 # Unified baseline, contracts and Control Center
 
+> Phase 4 (voice) is recorded in [voice-intelligence.md](voice-intelligence.md).
+
 Branch `integration/oracle-unified-baseline`, started from PR #31's head (`8bc07be`).
 
 ## Phase 0: integration baseline

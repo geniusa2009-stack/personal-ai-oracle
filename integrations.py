@@ -40,7 +40,8 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability("mcp_broker", _GOTO, "partial", "capability_gateway:declare_mcp_tool",
                note="owner declares tools; no client that discovers or calls servers"),
     Capability("specialist_agents", _AETHON, "partial", "agent_system:delegate", note="pre-existing; nothing added"),
-    Capability("voice", f"{_MIRA}; {_SENT}", "not_implemented", note="no speech recognition or synthesis"),
+    Capability("voice", "Oracle (independent); whisper.cpp (MIT) as optional runtime", "partial",
+               "speech_api:register", note="pipeline and macOS speech output; no recognition model installed or measured"),
     Capability("control_center", "Oracle (independent)", "partial", "control_center:create_app",
                note="local web: approvals, commitments, tasks, audit, system; other workspaces not built"),
 )

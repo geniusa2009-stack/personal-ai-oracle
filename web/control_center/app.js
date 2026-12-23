@@ -26,7 +26,7 @@ const T = {
     daily_briefing:"وقت ملخص اليوم (فاضي = مقفول)", weekly_briefing_day:"يوم ملخص الأسبوع", off:"مقفول", daily_cap:"أقصى عدد إشعارات في اليوم",
     show_details:"اعرض نص الرسائل في الإشعار (هيظهر على شاشة القفل)", language:"لغة الإشعارات", save:"حفظ" },
 };
-const VIEWS = ["overview", "notifications", "approvals", "commitments", "tasks", "audit", "system"];
+const VIEWS = ["overview", "voice", "notifications", "approvals", "commitments", "tasks", "audit", "system"];
 let lang = localStorage.getItem("lang") === "ar" ? "ar" : "en";
 let token = sessionStorage.getItem("token") || "";
 let view = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "overview";
@@ -115,6 +115,7 @@ function preferenceForm(prefs) {
 }
 
 async function content() {
+  if (view === "voice") return Voice.content();
   const data = await api(view);
   if (view === "overview") {
     delete data.generated_at;
@@ -160,8 +161,8 @@ async function render(force) {
   } catch (e) { if (e.message !== "401") $("#notice").textContent = `${t("failed")}: ${e.message}`; }
 }
 
-function go(next) { view = next; history.replaceState(null, "", "#" + next); $("#notice").textContent = ""; render(true); }
-function signedOut() { token = ""; sessionStorage.removeItem("token"); shown = ""; $("main").replaceChildren(); $("#login").hidden = false; }
+function go(next) { if (next !== "voice") Voice.leave(); view = next; history.replaceState(null, "", "#" + next); $("#notice").textContent = ""; render(true); }
+function signedOut() { Voice.leave(); token = ""; sessionStorage.removeItem("token"); shown = ""; $("main").replaceChildren(); $("#login").hidden = false; }
 
 $("#login").addEventListener("submit", (e) => { e.preventDefault(); token = $("#token").value.trim(); $("#token").value = "";
   sessionStorage.setItem("token", token); $("#login").hidden = true; render(true); });
@@ -172,5 +173,5 @@ $("#theme").addEventListener("click", () => {
   document.documentElement.dataset.theme = dark ? "light" : "dark"; localStorage.setItem("theme", document.documentElement.dataset.theme); });
 $("#scan").addEventListener("click", async () => { try { await api("scan", {}); } catch (e) { $("#notice").textContent = e.message; } render(true); });
 if (localStorage.getItem("theme")) document.documentElement.dataset.theme = localStorage.getItem("theme");
-render(true);
+addEventListener("DOMContentLoaded", () => render(true));
 setInterval(() => { if (token && !document.hidden) render(false); }, 5000);
