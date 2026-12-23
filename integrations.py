@@ -43,7 +43,7 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability("voice", "Oracle (independent); whisper.cpp (MIT) as optional runtime", "partial",
                "speech_api:register", note="local whisper.cpp measured on synthetic speech; real speech untested"),
     Capability("personal_voice", "Oracle (independent); audio.cpp (Apache-2.0) as optional engine", "partial",
-               "voice_studio:create_profile", note="studio and export control built; no cloning engine installed"),
+               "voice_studio:create_profile", note="engine measured with a computer voice; owner's voice not yet recorded"),
     Capability("control_center", "Oracle (independent)", "partial", "control_center:create_app",
                note="local web: approvals, commitments, tasks, audit, system; other workspaces not built"),
 )

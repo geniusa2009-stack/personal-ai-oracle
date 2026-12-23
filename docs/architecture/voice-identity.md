@@ -1,8 +1,24 @@
 # Phase 4.5: Personal Voice Identity and Cloning
 
-Status: **partial. Studio, storage, consent, analysis, export control and the engine adapter are built. No cloned
-speech has ever been produced**, because the engine and model are not installed. Nothing about quality, speed or memory
-of cloning has been measured.
+Status: **engine and model installed and measured with a computer voice as the reference. The owner's voice has not
+been recorded or cloned yet**, so likeness to a real person is unjudged.
+
+## Measured on this Mac (M3, 8 GB), 2026-12-23
+
+`python bench_voice.py`, audio.cpp 0.9.9 on Metal, VoiceTut q8, reference read by the macOS voice "Daniel".
+
+| Quality steps | Speed (synthesis time / audio length) | Recognizer error: English / Egyptian / mixed |
+|---|---|---|
+| 8 | 0.5x | 12% / 15% / 45% |
+| **16 (default)** | 0.9x | 12% / 6% / 45% and 61% on two runs |
+| 32 | 1.7x | 12% / 9% / 45% |
+
+- Model start: 5-12 s after being unloaded. Peak memory 1.35 GB at 16 steps, 1.86 GB at 32.
+- It ran with 1.2 GB reported free and swap nearly full, without critical memory pressure. Oracle asks for 1.1 GB free.
+- Three short sentences per setting; output varies between runs. The error rate measures intelligibility through the
+  recognizer, not likeness. Mixed scores are inflated because the recognizer writes English words in Arabic letters,
+  but one 16-step run was misheard as unrelated English.
+- One large model at a time when memory is short; the voice model is also freed after the idle time.
 
 ## What it does
 
@@ -30,26 +46,24 @@ anything playing on the speakers can be recorded by other means.
 Speed, quality steps and closeness to the reference. The engine offers no pitch or emotion control; text tags such as
 [laughter] and [sigh] are supported.
 
-## Options evaluated (not installed)
+## Options evaluated
 
 | Option | Download | Memory | License | Notes |
 |---|---|---|---|---|
-| **VoiceTut q8 on audio.cpp** (adapter built) | 1.35 GB | ~2.5 GB (authors' GPU figure) | labelled Apache-2.0, **but base OmniVoice weights are CC-BY-NC**; tokenizer under Boson Higgs Audio 2 Community License | Egyptian and code-switching by design; 5-10 s reference; non-commercial use only |
+| **VoiceTut q8 on audio.cpp** (in use) | 1.35 GB | 1.35-1.86 GB measured | labelled Apache-2.0, **but base OmniVoice weights are CC-BY-NC**; tokenizer under Boson Higgs Audio 2 Community License | Egyptian and code-switching by design; 5-10 s reference; non-commercial use only |
 | Chatterbox multilingual (MLX) | ~0.6-2.7 GB depending on build | unmeasured | MIT | Commercial-friendly; has an exaggeration control; not Egyptian-specific; needs a different adapter |
 | NAMAA Egyptian (Chatterbox fine-tune) | ~3.2 GB of its 5.4 GB repository | unmeasured, likely too large | MIT | Commercial-friendly Egyptian option if it fits |
 | XTTS v2, F5 Arabic, Trelis/VoxCPM Egyptian | - | - | non-commercial | Not preferred |
 | macOS Personal Voice | none | - | part of macOS | No Arabic |
 
-## Installing the chosen engine (needs approval)
+## Installed (owner approved, non-commercial use)
 
-1. `brew tap 0xShug0/audio-cpp` and `brew install audio-cpp`: a third-party tap, built from source. Apache-2.0.
-2. `voicetut-tts-q8_0.gguf` (1,350,264,224 bytes, SHA-256 `995a1fc8...f67a`) into `~/.personal_ai_oracle/models/`.
-3. In Voice Studio, accept the non-commercial terms.
-
-The adapter follows audio.cpp's documented server API and is tested only against a stand-in. Memory is the main risk:
-Oracle requires about 2.75 GB free before loading, and this Mac had 1.3-1.9 GB free during this work.
+- `audio-cpp` 0.9.9 from the third-party tap `0xShug0/audio-cpp`, only that formula trusted; built from
+  checksum-pinned source. Homebrew upgraded `cmake` as a build dependency.
+- `voicetut-tts-q8_0.gguf` (1,350,264,224 bytes, SHA-256 verified) in `~/.personal_ai_oracle/models/`.
 
 ## Still to do
 
-Install and measure (quality, latency, memory, Arabic/English/mixed), set the reference length from results, and check
-the consent sentence against the owner's real pronunciation.
+The owner records their voice; judge likeness in Arabic, English and mixed speech; tune reference length and closeness
+from that; check the consent sentence against real pronunciation; split long replies into sentences so speech starts
+sooner.

@@ -85,7 +85,7 @@ DEFAULTS: dict[str, Any] = {
     "language": "auto", "speak_replies": True, "voice_en": "Samantha", "voice_ar": "Majed",
     "allow_external_ai": False, "idle_unload_seconds": 300,
     "voice_mode": "system", "voice_profile": "", "accept_noncommercial_license": False,
-    "clone_speed_percent": 100, "clone_steps": 32, "clone_guidance_tenths": 20,
+    "clone_speed_percent": 100, "clone_steps": 16, "clone_guidance_tenths": 20,
 }
 
 
@@ -335,6 +335,7 @@ class Recognizer:
         self.memory, self.critical = memory or available_mb, critical or memory_critical
         self.lock = threading.RLock()
         self.backend, self.key, self.used, self.idle = None, "", 0.0, 300.0
+        self.sharer = None                   # another large model (the cloned voice) that can be evicted
         self.timer: threading.Timer | None = None
 
     def plan(self, cfg: dict[str, Any] | None = None) -> str:
@@ -358,6 +359,8 @@ class Recognizer:
             key = self.plan(cfg)
             if self.backend is None or self.key != key:
                 self.unload()
+                if self.sharer and 0 < self.memory() < CATALOG[key].ram_mb + HEADROOM_MB:
+                    self.sharer.unload()
                 if self.critical():
                     raise SpeechError("the Mac is critically short of memory; close some apps and try again")
                 self.backend, self.key = self.loader(CATALOG[key]), key
@@ -494,7 +497,7 @@ class Synthesizer:
         self.fallback = ""
         if cfg["voice_mode"] == "personal" and self.cloner is not None:
             try:
-                return self.cloner.speak(text.strip()[:600], cfg["voice_profile"], cfg), "personal"
+                return self.cloner.speak(text.strip()[:1500], cfg["voice_profile"], cfg), "personal"
             except SpeechError as exc:
                 self.fallback = str(exc)
         return self.speak(text), "system"

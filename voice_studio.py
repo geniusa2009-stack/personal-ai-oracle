@@ -15,11 +15,13 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 import socket
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 import wave
@@ -313,7 +315,9 @@ def delete_all() -> None:
 MODEL = {"key": "voicetut-q8", "filename": "voicetut-tts-q8_0.gguf", "size": 1350264224,
          "sha256": "995a1fc8973cf376b490231aa107bd22ab1f5da003e89d11ada48f6d5058f67a",
          "source": "mohammedaly22/VoiceTut-TTS-GGUF", "revision": "615457bb2e9043f468e012c159146b28fa8f5959",
-         "ram_mb": 2500}          # the authors' GPU figure; never measured on this Mac
+         # measured on an M3 with 8 GB: peak 1349 MB at 16 steps and 1858 MB at 32. It loaded and ran with about
+         # 1.2 GB reported free (macOS compresses and swaps the rest), so that is roughly the floor to demand.
+         "ram_mb": 1900, "needs_free_mb": 1100}
 LICENSE_NOTE = ("VoiceTut is labelled Apache-2.0, but its OmniVoice base model is CC-BY-NC (non-commercial only) and its "
                 "audio tokenizer is under the Boson Higgs Audio 2 Community License.")
 
@@ -392,13 +396,45 @@ def _load_engine() -> AudioCpp:
     return AudioCpp(engine_binary(), path)
 
 
+def sentences(text: str, limit: int = 250) -> list[str]:
+    """Pieces short enough for the engine, cut at sentence ends where possible, nothing dropped."""
+    out: list[str] = []
+    for piece in re.split(r"(?<=[.!?؟\n])\s+", text.strip()):
+        while len(piece) > limit:
+            cut = piece.rfind(" ", 0, limit)
+            cut = cut if cut > 0 else limit
+            out.append(piece[:cut].strip())
+            piece = piece[cut:].strip()
+        if out and len(out[-1]) + len(piece) < limit:
+            out[-1] = f"{out[-1]} {piece}".strip()
+        elif piece:
+            out.append(piece)
+    return out
+
+
+def join_wavs(parts: list[bytes]) -> bytes:
+    if len(parts) == 1:
+        return parts[0]
+    frames, out = [], io.BytesIO()
+    for part in parts:
+        with wave.open(io.BytesIO(part)) as w:
+            params = w.getparams()
+            frames.append(w.readframes(w.getnframes()))
+    with wave.open(out, "wb") as w:
+        w.setparams(params)
+        w.writeframes(b"".join(frames))
+    return out.getvalue()
+
+
 class Cloner:
     """Cloned speech on demand. It shares the Recognizer's lock so that only one large model is ever in memory."""
 
     def __init__(self, recognizer: speech_engine.Recognizer, loader=None, status=None) -> None:
         self.recognizer = recognizer
         self.loader, self.status = loader or _load_engine, status or engine_status
-        self.engine = None
+        self.engine, self.used, self.idle = None, 0.0, 300.0
+        self.timer: threading.Timer | None = None
+        recognizer.sharer = self
 
     def speak(self, text: str, profile_id: str, cfg: dict[str, Any]) -> bytes:
         if problem := self.status(cfg):
@@ -406,20 +442,42 @@ class Cloner:
         wav, transcript = reference(profile_id)
         with self.recognizer.lock:
             self.recognizer.unload()
-            free, need = self.recognizer.memory(), MODEL["ram_mb"] + speech_engine.HEADROOM_MB
+            free, need = self.recognizer.memory(), MODEL["needs_free_mb"]
             if (self.engine is None and 0 < free < need) or self.recognizer.critical():
                 self.unload()
                 raise SpeechError(f"not enough free memory for voice cloning (needs ~{need} MB, {free} MB available)")
             try:
                 if self.engine is None:
                     self.engine = self.loader()
-                return self.engine.speak(text, wav, transcript, cfg)
+                audio = join_wavs([self.engine.speak(part, wav, transcript, cfg) for part in sentences(text)])
+                self.used, self.idle = time.monotonic(), cfg["idle_unload_seconds"]
+                self._arm()
+                return audio
             except SpeechError:
                 self.unload()
                 raise
 
+    def _arm(self) -> None:
+        if self.timer:
+            self.timer.cancel()
+        self.timer = threading.Timer(min(speech_engine.WATCH_SECONDS, self.idle), self.watch)
+        self.timer.daemon = True
+        self.timer.start()
+
+    def watch(self) -> None:
+        with self.recognizer.lock:
+            if self.engine is None:
+                return
+            if time.monotonic() - self.used >= self.idle or self.recognizer.critical():
+                self.unload()
+            else:
+                self._arm()
+
     def unload(self) -> None:
         with self.recognizer.lock:
+            if self.timer:
+                self.timer.cancel()
+                self.timer = None
             if self.engine is not None:
                 self.engine.close()
                 self.engine = None

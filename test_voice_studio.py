@@ -144,6 +144,49 @@ def test_cloning_shares_memory_with_recognition():
     assert engine.said == []
 
 
+def test_the_voice_model_is_freed_when_idle_or_when_listening_needs_the_room():
+    pid = make_profile()
+    cfg = speech_engine.settings()
+    clone, engine = cloner()
+    clone.speak("hello", pid, cfg)
+    clone.used -= cfg["idle_unload_seconds"]
+    clone.watch()
+    assert engine.closed and clone.engine is None
+
+    clone, engine = cloner()
+    clone.speak("hello", pid, cfg)
+    rec = clone.recognizer
+    rec.status, rec.loader = lambda key: (True, ""), lambda info: Words()
+    rec.memory = lambda: 16000
+    rec.transcribe(b"\0\0" * 16000)
+    assert not engine.closed                       # room for both
+    rec.unload()
+    rec.memory = lambda: 500 if clone.engine else 16000
+    rec.plan = lambda cfg=None: "small"
+    rec.transcribe(b"\0\0" * 16000)
+    assert engine.closed
+    rec.unload()
+
+
+class Words:
+    def transcribe(self, pcm, language, partial=False):
+        return "words"
+
+    def close(self):
+        pass
+
+
+def test_long_replies_are_spoken_whole():
+    pid = make_profile()
+    clone, engine = cloner()
+    text = " ".join(f"This is sentence number {i}." for i in range(40))
+    audio = clone.speak(text, pid, speech_engine.settings())
+    assert len(engine.said) > 1 and " ".join(engine.said) == text and max(map(len, engine.said)) <= 250
+    with wave.open(io.BytesIO(audio)) as w:
+        assert w.getnframes() == 24000 * len(engine.said)
+    clone.unload()
+
+
 def test_a_reply_falls_back_to_the_system_voice(monkeypatch):
     pid = make_profile()
     speech_engine.set_settings({"voice_mode": "personal", "voice_profile": pid}, owner_authorized=True)
@@ -199,7 +242,7 @@ class H(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         ref = base64.b64decode(body["voice_ref"]["data"])
         ok = (self.path == "/v1/audio/speech" and body["model"] == "voicetut" and body["language"] == "arz"
-              and body["speed"] == 1.0 and body["options"] == {"num_inference_steps": 32, "guidance_scale": 2.0})
+              and body["speed"] == 1.0 and body["options"] == {"num_inference_steps": 16, "guidance_scale": 2.0})
         self.send_response(200 if ok else 400); self.end_headers()
         self.wfile.write(b"RIFF" + body["reference_text"].encode() + b"|" + ref[:4])
     def log_message(self, *a): pass
