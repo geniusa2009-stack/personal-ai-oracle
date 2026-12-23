@@ -19,13 +19,17 @@ from db import get_conn
 
 ENTITY_TYPES = frozenset({
     "person", "project", "organization", "skill", "topic", "place",
-    "tool", "concept", "event", "custom",
+    "tool", "concept", "event", "custom", "conversation", "task", "commitment", "file", "decision", "goal",
+    "preference", "agent",
 })
 MAX_SCOPE_LENGTH = 255
 MAX_NAME_LENGTH = 180
 MAX_EVIDENCE_LENGTH = 2000
 MAX_ATTRIBUTES_LENGTH = 8192
 MAX_CONTEXT_LENGTH = 3000
+STATUSES = ("confirmed", "hypothesis", "rejected")
+# relations where one current answer is expected: two at once is a conflict for the owner to settle
+SINGLE_VALUED = frozenset({"works_at", "lives_in", "reports_to", "due_on", "scheduled_for", "has_status", "owned_by"})
 _SECRET_PATTERN = re.compile(
     r"\b(?:api[_ -]?key|access[_ -]?token|authorization|password|private[_ -]?key)\b"
     r"\s*(?:[:=]|\bis\b)|\bBearer\s+\S+|\bsk-[A-Za-z0-9_-]{8,}\b",
@@ -56,6 +60,7 @@ class RelatedEntity:
     relation_type: str
     direction: str
     connected_entity_id: int
+    status: str = "confirmed"
 
 
 def _now() -> str:
@@ -253,7 +258,7 @@ def list_relations(
         rows = conn.execute(
             """SELECT r.id, r.scope, r.source_entity_id, s.name AS source_name,
                       r.target_entity_id, t.name AS target_name, r.relation_type,
-                      r.evidence, r.created_at
+                      r.evidence, r.created_at, r.status, r.confidence, r.source, r.valid_from, r.valid_to
                FROM knowledge_relations r
                JOIN knowledge_entities s
                  ON s.id = r.source_entity_id AND s.scope = r.scope
@@ -312,6 +317,11 @@ def link_entities(
     relation_type: str,
     *,
     evidence: str = "",
+    status: str = "confirmed",
+    confidence: float = 1.0,
+    source: str = "explicit",
+    valid_from: str = "",
+    valid_to: str = "",
 ) -> bool:
     """Create a directed relation only between entities owned by the same scope."""
     scope = _scope(scope)
@@ -328,6 +338,12 @@ def link_entities(
     if _SECRET_PATTERN.search(evidence):
         raise KnowledgeGraphError("credentials and secrets cannot be stored as evidence")
 
+    if status not in STATUSES or not 0.0 <= confidence <= 1.0:
+        raise KnowledgeGraphError("unknown status or confidence")
+    for day in (valid_from, valid_to):
+        if day and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+            raise KnowledgeGraphError("dates are written YYYY-MM-DD")
+
     init_database()
     conn = get_conn()
     try:
@@ -341,9 +357,11 @@ def link_entities(
             raise KnowledgeGraphError("both entities must exist in the supplied scope")
         cur = conn.execute(
             """INSERT OR IGNORE INTO knowledge_relations
-               (scope, source_entity_id, target_entity_id, relation_type, evidence, created_at)
-               VALUES(?,?,?,?,?,?)""",
-            (scope, source_entity_id, target_entity_id, relation_type, evidence, _now()),
+               (scope, source_entity_id, target_entity_id, relation_type, evidence, created_at, status, confidence,
+                source, valid_from, valid_to)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+            (scope, source_entity_id, target_entity_id, relation_type, evidence, _now(), status, confidence,
+             source[:80], valid_from, valid_to),
         )
         conn.commit()
         return cur.rowcount == 1
@@ -385,23 +403,25 @@ def related_entities(
                 continue
             outgoing = conn.execute(
                 """SELECT r.target_entity_id AS related_id, r.relation_type,
-                          r.source_entity_id AS connected_id, e.id, e.name, e.entity_type,
+                          r.source_entity_id AS connected_id, r.status, e.id, e.name, e.entity_type,
                           e.scope, e.attributes_json, e.created_at, e.updated_at
                    FROM knowledge_relations r
                    JOIN knowledge_entities e
                      ON e.id = r.target_entity_id AND e.scope = r.scope
-                   WHERE r.scope = ? AND r.source_entity_id = ?
+                   WHERE r.scope = ? AND r.source_entity_id = ? AND r.status <> 'rejected'
+                     AND (r.valid_to = '' OR r.valid_to >= date('now'))
                    ORDER BY r.id LIMIT ?""",
                 (scope, current_id, limit),
             ).fetchall()
             incoming = conn.execute(
                 """SELECT r.source_entity_id AS related_id, r.relation_type,
-                          r.target_entity_id AS connected_id, e.id, e.name, e.entity_type,
+                          r.target_entity_id AS connected_id, r.status, e.id, e.name, e.entity_type,
                           e.scope, e.attributes_json, e.created_at, e.updated_at
                    FROM knowledge_relations r
                    JOIN knowledge_entities e
                      ON e.id = r.source_entity_id AND e.scope = r.scope
-                   WHERE r.scope = ? AND r.target_entity_id = ?
+                   WHERE r.scope = ? AND r.target_entity_id = ? AND r.status <> 'rejected'
+                     AND (r.valid_to = '' OR r.valid_to >= date('now'))
                    ORDER BY r.id LIMIT ?""",
                 (scope, current_id, limit),
             ).fetchall()
@@ -419,6 +439,7 @@ def related_entities(
                         relation_type=row["relation_type"],
                         direction=direction,
                         connected_entity_id=int(row["connected_id"]),
+                        status=row["status"],
                     )
                 )
                 queue.append((related_id, distance + 1))
@@ -503,7 +524,7 @@ def retrieve_context(
             arrow = "→" if neighbor.direction == "outgoing" else "←"
             lines.append(
                 f"  {arrow} {neighbor.relation_type}: {neighbor.entity.name} "
-                f"({neighbor.entity.entity_type})"
+                f"({neighbor.entity.entity_type})" + (" [unconfirmed guess]" if neighbor.status == "hypothesis" else "")
             )
             relation_count += 1
             if relation_count >= max_relations:
@@ -511,3 +532,106 @@ def retrieve_context(
         if len("\n".join(lines)) >= MAX_CONTEXT_LENGTH:
             break
     return "\n".join(lines)[:MAX_CONTEXT_LENGTH]
+
+
+def decide(scope: str, relation_id: int, status: str) -> bool:
+    """The owner confirms or rejects a relation. A rejected one is kept so that it is not suggested again."""
+    if status not in ("confirmed", "rejected"):
+        raise KnowledgeGraphError("confirm or reject")
+    return _update_relation(scope, relation_id, "status = ?, confidence = ?, source = 'owner'",
+                            (status, 1.0 if status == "confirmed" else 0.0))
+
+
+def end_relation(scope: str, relation_id: int) -> bool:
+    """It was true and is not any more: keep the history, stop using it."""
+    return _update_relation(scope, relation_id, "valid_to = date('now', '-1 day')", ())
+
+
+def _update_relation(scope: str, relation_id: int, change: str, values: tuple) -> bool:
+    init_database()
+    conn = get_conn()
+    try:
+        cur = conn.execute(f"UPDATE knowledge_relations SET {change} WHERE scope = ? AND id = ?",
+                           (*values, _scope(scope), _positive_id(relation_id, "relation_id")))
+        conn.commit()
+        return cur.rowcount == 1
+    finally:
+        conn.close()
+
+
+def delete_relation(scope: str, relation_id: int) -> bool:
+    init_database()
+    conn = get_conn()
+    try:
+        cur = conn.execute("DELETE FROM knowledge_relations WHERE scope = ? AND id = ?",
+                           (_scope(scope), _positive_id(relation_id, "relation_id")))
+        conn.commit()
+        return cur.rowcount == 1
+    finally:
+        conn.close()
+
+
+def current_relations(scope: str) -> list[dict[str, Any]]:
+    today = _now()[:10]
+    return [r for r in list_relations(scope, limit=200)
+            if r["status"] != "rejected" and (not r["valid_to"] or r["valid_to"] >= today)]
+
+
+def conflicts(scope: str) -> list[dict[str, Any]]:
+    found: dict[tuple[int, str], list[dict[str, Any]]] = {}
+    for r in current_relations(scope):
+        if r["relation_type"] in SINGLE_VALUED:
+            found.setdefault((r["source_entity_id"], r["relation_type"]), []).append(r)
+    return [{"entity": rows[0]["source_name"], "relation": key[1],
+             "options": [{"relation_id": r["id"], "target": r["target_name"], "status": r["status"]} for r in rows]}
+            for key, rows in found.items() if len(rows) > 1]
+
+
+def discover(scope: str, *, limit: int = 30) -> int:
+    """Suggest that two known entities are related when one memory names both. Always only a hypothesis."""
+    scope = _scope(scope)
+    entities = list_entities(scope, limit=100)
+    init_database()
+    conn = get_conn()
+    try:
+        memories = conn.execute("SELECT id, content FROM memories WHERE scope = ? AND status = 'active' "
+                                "ORDER BY id DESC LIMIT 500", (scope,)).fetchall()
+        known = {frozenset((r[0], r[1])) for r in conn.execute(
+            "SELECT source_entity_id, target_entity_id FROM knowledge_relations WHERE scope = ?", (scope,)).fetchall()}
+    finally:
+        conn.close()
+    patterns = [(e.id, re.compile(rf"(?<!\w){re.escape(e.name)}(?!\w)", re.IGNORECASE))
+                for e in entities if len(e.name) >= 3]
+    added = 0
+    for memory in memories:
+        named = sorted(i for i, pattern in patterns if pattern.search(memory["content"]))
+        for index, a in enumerate(named):
+            for b in named[index + 1:]:
+                if added >= limit or frozenset((a, b)) in known:
+                    continue
+                known.add(frozenset((a, b)))
+                added += link_entities(scope, a, b, "mentioned_with", status="hypothesis", confidence=0.3,
+                                       source="co_mention", evidence=f"memory:{memory['id']}")
+    return added
+
+
+def export(scope: str) -> dict[str, Any]:
+    return {"entities": [{"id": e.id, "name": e.name, "type": e.entity_type, "attributes": dict(e.attributes)}
+                         for e in list_entities(scope, limit=100)],
+            "relations": list_relations(scope, limit=200)}
+
+
+def forget_stale(scope: str, days: int) -> int:
+    """Retention: delete rejected and ended relations, and suggestions nobody answered, older than ``days``."""
+    if isinstance(days, bool) or not isinstance(days, int) or days < 0:
+        raise KnowledgeGraphError("days must be zero or more")
+    init_database()
+    conn = get_conn()
+    try:
+        cur = conn.execute(
+            "DELETE FROM knowledge_relations WHERE scope = ? AND julianday('now') - julianday(created_at) >= ? "
+            "AND (status <> 'confirmed' OR (valid_to <> '' AND valid_to < date('now')))", (_scope(scope), days))
+        conn.commit()
+        return cur.rowcount
+    finally:
+        conn.close()

@@ -503,6 +503,15 @@ def _migrate_whatsapp_hardening(conn) -> None:
                  "status TEXT NOT NULL, ms INTEGER NOT NULL, at REAL NOT NULL)")
     conn.execute("CREATE TABLE IF NOT EXISTS oracle_eval_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, "
                  "version TEXT NOT NULL, detail TEXT NOT NULL)")
+    have = {r[1] for r in conn.execute("PRAGMA table_info(knowledge_relations)").fetchall()}
+    for column, kind in (("status", "TEXT NOT NULL DEFAULT 'confirmed'"), ("confidence", "REAL NOT NULL DEFAULT 1.0"),
+                         ("source", "TEXT NOT NULL DEFAULT 'explicit'"), ("valid_from", "TEXT NOT NULL DEFAULT ''"),
+                         ("valid_to", "TEXT NOT NULL DEFAULT ''")):
+        if have and column not in have:
+            conn.execute(f"ALTER TABLE knowledge_relations ADD COLUMN {column} {kind}")
+    conn.execute("CREATE TABLE IF NOT EXISTS oracle_identity (id INTEGER PRIMARY KEY AUTOINCREMENT, category TEXT NOT NULL, "
+                 "value TEXT NOT NULL, source TEXT NOT NULL, confidence REAL NOT NULL, visibility TEXT NOT NULL, "
+                 "enabled INTEGER NOT NULL DEFAULT 1, updated_at REAL NOT NULL, UNIQUE(category, value))")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_proactive_open ON oracle_proactive_items(status, priority, created_at)")
     conn.execute("CREATE TABLE IF NOT EXISTS oracle_worker_leases (name TEXT PRIMARY KEY, owner TEXT NOT NULL, "
                  "lease_expires REAL NOT NULL, heartbeat REAL NOT NULL, stats_json TEXT NOT NULL DEFAULT '{}')")
@@ -1296,7 +1305,7 @@ SENSITIVE_TABLES = [
     "oracle_voice_samples", "oracle_voice_profiles", "oracle_media", "oracle_channel_contacts",
     "oracle_writing_corrections", "oracle_proactive_items", "oracle_notifications",
     "oracle_speaker_samples", "oracle_speaker_profiles",
-    "oracle_mcp_tools", "oracle_mcp_calls", "oracle_eval_runs",
+    "oracle_mcp_tools", "oracle_mcp_calls", "oracle_eval_runs", "oracle_identity",
 ]
 
 

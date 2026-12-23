@@ -26,7 +26,7 @@ const T = {
     daily_briefing:"وقت ملخص اليوم (فاضي = مقفول)", weekly_briefing_day:"يوم ملخص الأسبوع", off:"مقفول", daily_cap:"أقصى عدد إشعارات في اليوم",
     show_details:"اعرض نص الرسائل في الإشعار (هيظهر على شاشة القفل)", language:"لغة الإشعارات", save:"حفظ" },
 };
-const VIEWS = ["overview", "voice", "studio", "mcp", "learning", "notifications", "approvals", "commitments", "tasks", "audit", "system"];
+const VIEWS = ["overview", "voice", "studio", "mcp", "learning", "graph", "identity", "notifications", "approvals", "commitments", "tasks", "audit", "system"];
 let lang = localStorage.getItem("lang") === "ar" ? "ar" : "en";
 let token = sessionStorage.getItem("token") || "";
 let view = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "overview";
@@ -119,6 +119,8 @@ async function content() {
   if (view === "studio") return Studio.content();
   if (view === "mcp") return Mcp.content();
   if (view === "learning") return Learning.content();
+  if (view === "graph") return Graph.content();
+  if (view === "identity") return Identity.content();
   const data = await api(view);
   if (view === "overview") {
     delete data.generated_at;
