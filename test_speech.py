@@ -1,9 +1,10 @@
 """Voice subsystem. Audio is synthetic (tones and silence) and recognition is faked: no microphone, no model."""
+import hashlib
 import json
 import math
 import shutil
-import stat
 import sys
+import time
 from array import array
 
 import pytest
@@ -42,7 +43,7 @@ class FakeModel:
     def __init__(self, texts):
         self.texts, self.calls, self.closed = texts, [], False
 
-    def transcribe(self, pcm, language):
+    def transcribe(self, pcm, language, partial=False):
         self.calls.append(len(pcm))
         return self.texts.pop(0) if self.texts else ""
 
@@ -59,14 +60,15 @@ def fresh(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
-def recognizer(texts, memory=16000):
+def recognizer(texts, memory=16000, critical=lambda: False):
     models, script = [], list(texts)
 
     def load(info):
         models.append(FakeModel(script))
         return models[-1]
 
-    return speech_engine.Recognizer(loader=load, status=lambda key: (True, ""), memory=lambda: memory), models
+    return speech_engine.Recognizer(loader=load, status=lambda key: (True, ""), memory=lambda: memory,
+                                    critical=critical), models
 
 
 def enable(**extra):
@@ -120,7 +122,7 @@ def test_silence_is_never_sent_to_the_model_and_nothing_loads():
 def test_push_to_talk_gives_partials_then_one_final():
     rec, models = recognizer(["hello", "hello there", "hello there Oracle"])
     listener = speech_engine.Listener(rec, "ptt")
-    partials = [listener.feed(c)["partial"] for c in chunks(silence(0.5) + tone(3.5))]
+    partials = [listener.feed(c)["partial"] for c in chunks(silence(0.5) + tone(5.5))]
     assert [p for p in partials if p] == ["hello", "hello there"]
     assert listener.stop() == "hello there Oracle" and len(models) == 1
 
@@ -150,7 +152,7 @@ def test_bad_audio_is_refused():
             listener.feed(bad)
 
 
-def test_model_loads_once_unloads_and_respects_memory():
+def test_model_loads_once_and_unloads():
     enable(model="small")
     rec, models = recognizer(["a", "b", "c"])
     rec.transcribe(tone(0.2))
@@ -161,10 +163,44 @@ def test_model_loads_once_unloads_and_respects_memory():
     assert len(models) == 2 and models[0].closed
     rec.unload()
     assert models[1].closed and rec.loaded() == ""
-    low, loaded = recognizer(["x"], memory=200)
-    with pytest.raises(speech_engine.SpeechError, match="not enough free memory"):
-        low.transcribe(tone(0.2))
-    assert loaded == []
+
+
+def test_the_model_is_chosen_by_free_memory():
+    assert recognizer([], memory=8000)[0].plan() == "turbo-q5"
+    assert recognizer([], memory=900)[0].plan() == "small"
+    with pytest.raises(speech_engine.SpeechError, match="out of memory"):
+        recognizer([], memory=200)[0].plan()
+    enable(model="turbo-q5", allow_fallback=False)
+    with pytest.raises(speech_engine.SpeechError, match="out of memory"):
+        recognizer([], memory=900)[0].plan()
+
+
+def test_memory_pressure_unloads_and_blocks_loading():
+    squeezed = []
+    rec, models = recognizer(["a", "b"], critical=lambda: bool(squeezed))
+    rec.transcribe(tone(0.2))
+    rec.watch()
+    assert rec.loaded()                      # nothing wrong yet
+    squeezed.append(1)
+    rec.watch()
+    assert rec.loaded() == "" and models[0].closed
+    with pytest.raises(speech_engine.SpeechError, match="critically short"):
+        rec.transcribe(tone(0.2))
+
+
+def test_a_model_must_match_its_published_checksum_and_license(tmp_path):
+    good = b"weights" * 100
+    path = tmp_path / "m.bin"
+    path.write_bytes(good)
+
+    def info(sha, license="MIT", size=len(good)):
+        return speech_engine.ModelInfo("t", "m.bin", size, sha, 1, False, license, "")
+
+    speech_engine.verify_model(info(hashlib.sha256(good).hexdigest()), path)
+    for bad, why in ((info("0" * 64), "checksum"), (info("0" * 64, size=1), "size"),
+                     (info(hashlib.sha256(good).hexdigest(), license="CC-BY-NC-4.0"), "license")):
+        with pytest.raises(speech_engine.SpeechError, match=why):
+            speech_engine.verify_model(bad, path)
 
 
 def test_without_a_downloaded_model_recognition_says_so(monkeypatch, tmp_path):
@@ -174,7 +210,7 @@ def test_without_a_downloaded_model_recognition_says_so(monkeypatch, tmp_path):
         speech_engine.Recognizer().transcribe(tone(0.2))
 
 
-FAKE_SERVER = """#!/usr/bin/env python3
+FAKE_SERVER = """
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 class H(BaseHTTPRequestHandler):
@@ -188,17 +224,47 @@ HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H).serve_
 """
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="needs a script executable")
+@pytest.mark.parametrize("detected,ar,en,chosen", [("english", 0.0, 1.0, "en"), ("english", 0.06, 0.9, "ar"),
+                                                   ("arabic", 0.99, 0.0, "ar"), ("urdu", 0.02, 0.01, "ar"),
+                                                   ("french", 0.0, 0.02, "en")])
+def test_any_real_sign_of_arabic_selects_arabic(detected, ar, en, chosen):
+    backend = speech_engine.WhisperCpp.__new__(speech_engine.WhisperCpp)
+    calls = []
+
+    def infer(pcm, language, short, **extra):
+        calls.append(language)
+        return {"detected_language": detected, "language_probabilities": {"ar": ar, "en": en}, "text": "x"}
+
+    backend._infer, backend.last = infer, "ar"
+    backend.transcribe(tone(0.2), "auto")
+    assert calls == ["auto", chosen]
+    backend.transcribe(tone(0.2), "auto", partial=True)
+    assert calls[2:] == [chosen]                                  # previews never pay for detection
+
+
+# The stand-ins run as "python script.py": executing a script the test has just written is the one step here with no
+# time limit of its own, and the likeliest cause of a test run that once hung for 14 minutes.
+def stand_in(tmp_path, source):
+    script = tmp_path / "server.py"
+    script.write_text(source, encoding="utf-8")
+    return [sys.executable, str(script)]
+
+
 def test_whisper_cpp_adapter_against_a_stand_in_server(tmp_path):
-    binary = tmp_path / "whisper-server"
-    binary.write_text(FAKE_SERVER, encoding="utf-8")
-    binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
-    backend = speech_engine.WhisperCpp(tmp_path / "model.bin", str(binary))
+    backend = speech_engine.WhisperCpp(tmp_path / "model.bin", stand_in(tmp_path, FAKE_SERVER), start_timeout=30)
     try:
         assert backend.transcribe(tone(0.2), "auto") == "افتح Safari"
     finally:
         backend.close()
     assert backend.proc.poll() is not None
+
+
+@pytest.mark.parametrize("source", ["import time; time.sleep(60)", "raise SystemExit(3)"])
+def test_a_server_that_never_listens_fails_in_bounded_time(tmp_path, source):
+    started = time.monotonic()
+    with pytest.raises(speech_engine.SpeechError, match="did not start"):
+        speech_engine.WhisperCpp(tmp_path / "model.bin", stand_in(tmp_path, source), start_timeout=2)
+    assert time.monotonic() - started < 15
 
 
 # ---------------------------------------------------------------------------- synthesis
@@ -239,6 +305,11 @@ def test_remember_and_recall_go_through_the_gateway_in_both_languages():
     tools = [r["tool_id"] for r in capability_gateway.recent_audit(10)]
     assert "memory.remember" in tools and "memory.recall" in tools
     assert oracle_memory.recall(contracts.owner_scope(), "dentist")[0]["certainty"] == "unverified"
+
+
+@pytest.mark.parametrize("heard", ["إي إلي مستنين إي النهار ده", "في حاجة مستنياني ايه"])
+def test_status_survives_how_the_question_is_actually_heard(heard):
+    assert speech_commands.Conversation().handle(heard)["intent"] == "status"
 
 
 def test_status_is_counted_from_the_authorities():

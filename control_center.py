@@ -22,7 +22,7 @@ import speech_api
 PORT = int(os.environ.get("ORACLE_CONTROL_CENTER_PORT", "8765"))
 WEB = Path(__file__).resolve().parent / "web" / "control_center"
 ASSETS = {"": "index.html", "app.js": "app.js", "app.css": "app.css", "voice.js": "voice.js",
-          "voice-capture.js": "voice-capture.js"}
+          "voice-capture.js": "voice-capture.js", "studio.js": "studio.js"}
 
 
 def token_path() -> Path:

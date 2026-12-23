@@ -8,8 +8,8 @@ Object.assign(T.en, { voice:"Voice", talk:"Hold to talk", listening:"Listening�
   model:"Recognition model", spoken:"Spoken language", auto:"Detect automatically", speak_replies:"Speak replies",
   voice_en:"English voice", voice_ar:"Arabic voice", allow_external_ai:"Allow my spoken words to go to an outside AI service",
   idle_unload_seconds:"Free the model after this many idle seconds", input_device:"Microphone", output_device:"Speaker",
-  system_default:"System default", models:"Models", mic_off:"The microphone is off. Turn it on in voice settings below.",
-  not_ready:"Speech recognition is not set up yet", free_memory:"Free memory", size:"Download", ram:"Memory (estimate)",
+  system_default:"System default", fallback_voice:"Used the system voice", models:"Models", mic_off:"The microphone is off. Turn it on in voice settings below.",
+  not_ready:"Speech recognition is not set up yet", free_memory:"Free memory", size:"Download", ram:"Memory (* estimate)", auto_model:"Automatic", allow_fallback:"Use the small model when memory is short", in_use:"would use",
   license:"License", state:"State", ready:"ready" });
 Object.assign(T.ar, { voice:"الصوت", talk:"اضغط واتكلم", listening:"بسمعك…", wake_start:"ابدأ الاستماع لكلمة التنبيه",
   wake_stop:"وقّف الاستماع", stop_speaking:"اسكت", clear:"امسح المحادثة", type:"أو اكتب أمر", send:"أرسل", you:"أنت",
@@ -18,9 +18,13 @@ Object.assign(T.ar, { voice:"الصوت", talk:"اضغط واتكلم", listenin
   model:"نموذج التعرف", spoken:"لغة الكلام", auto:"اكتشاف تلقائي", speak_replies:"انطق الردود", voice_en:"الصوت الإنجليزي",
   voice_ar:"الصوت العربي", allow_external_ai:"اسمح إن كلامي يتبعت لخدمة ذكاء اصطناعي خارجية",
   idle_unload_seconds:"فضّي النموذج بعد كام ثانية خمول", input_device:"الميكروفون", output_device:"السماعة",
-  system_default:"الافتراضي", models:"النماذج", mic_off:"الميكروفون مقفول. افتحه من إعدادات الصوت تحت.",
-  not_ready:"التعرف على الكلام لسه مش متجهز", free_memory:"الذاكرة المتاحة", size:"حجم التحميل", ram:"الذاكرة (تقديري)",
+  system_default:"الافتراضي", fallback_voice:"استخدمت صوت النظام", models:"النماذج", mic_off:"الميكروفون مقفول. افتحه من إعدادات الصوت تحت.",
+  not_ready:"التعرف على الكلام لسه مش متجهز", free_memory:"الذاكرة المتاحة", size:"حجم التحميل", ram:"الذاكرة (* تقديري)", auto_model:"تلقائي", allow_fallback:"استخدم النموذج الصغير لما الذاكرة تقل", in_use:"هيستخدم",
   license:"الرخصة", state:"الحالة", ready:"جاهز" });
+
+// Set in the Voice Studio; this form passes them through unchanged.
+const CLONE_KEYS = ["voice_mode", "voice_profile", "accept_noncommercial_license", "clone_speed_percent", "clone_steps",
+  "clone_guidance_tenths"];
 
 const Voice = (() => {
   let panel = null, panelLang = "", info = null, capture = null, player = null, session = "", queue = Promise.resolve();
@@ -44,7 +48,10 @@ const Voice = (() => {
 
   async function say(text) {
     if (!info.settings.speak_replies || !info.status.synthesis) return;
-    const blob = await (await post("speak", JSON.stringify({ text }))).blob();
+    const res = await post("speak", JSON.stringify({ text }));
+    const why = res.headers.get("X-Oracle-Voice-Fallback");
+    if (why) note(`${t("fallback_voice")}: ${why}`);
+    const blob = await res.blob();
     hush();
     player = new Audio(URL.createObjectURL(blob));
     const out = localStorage.getItem("voice.output");
@@ -157,7 +164,7 @@ const Voice = (() => {
       c.value = s[key]; return el("label", {}, t(label), c); };
     const node = el("form", { class: "card prefs" }, el("h2", {}, t("voice_settings")), check("mic_enabled"),
       check("wake_word_enabled"), text("wake_phrase", "text"),
-      pick("model", "model", info.status.models.map((m) => [m.key, m.key])),
+      pick("model", "model", [["auto", t("auto_model")], ...info.status.models.map((m) => [m.key, m.key])]), check("allow_fallback"),
       pick("language", "spoken", [["auto", t("auto")], ["ar", "العربية"], ["en", "English"]]), check("speak_replies"),
       text("voice_en", "text"), text("voice_ar", "text"), check("allow_external_ai"), text("idle_unload_seconds", "number"),
       el("button", { type: "submit" }, t("save")));
@@ -167,9 +174,10 @@ const Voice = (() => {
       try {
         release();
         await json("settings", { mic_enabled: f.mic_enabled.checked, wake_word_enabled: f.wake_word_enabled.checked,
-          wake_phrase: f.wake_phrase.value.trim(), model: f.model.value, language: f.language.value,
+          wake_phrase: f.wake_phrase.value.trim(), model: f.model.value, allow_fallback: f.allow_fallback.checked, language: f.language.value,
           speak_replies: f.speak_replies.checked, voice_en: f.voice_en.value.trim(), voice_ar: f.voice_ar.value.trim(),
-          allow_external_ai: f.allow_external_ai.checked, idle_unload_seconds: Number(f.idle_unload_seconds.value) });
+          allow_external_ai: f.allow_external_ai.checked, idle_unload_seconds: Number(f.idle_unload_seconds.value),
+          ...Object.fromEntries(CLONE_KEYS.map((k) => [k, info.settings[k]])) });
         await refresh(); note(`${t("done")} ✓`);
       } catch (err) { fail(err); }
     });
@@ -177,13 +185,12 @@ const Voice = (() => {
   }
 
   function status() {
-    const chosen = info.status.models.find((m) => m.key === info.settings.model);
-    const warning = !info.settings.mic_enabled ? t("mic_off") : chosen.ready ? "" : `${t("not_ready")}: ${chosen.reason}`;
+    const warning = !info.settings.mic_enabled ? t("mic_off") : info.status.problem ? `${t("not_ready")}: ${info.status.problem}` : "";
     part("status").textContent = warning;
     part("wake").hidden = !info.settings.wake_word_enabled;
-    part("memory").textContent = `${t("free_memory")}: ${info.status.available_mb} MB`;
+    part("memory").textContent = `${t("free_memory")}: ${info.status.available_mb} MB · ${t("in_use")}: ${info.status.selected || "—"}`;
     part("models").replaceChildren(table(info.status.models.map((m) => ({ model: m.key, size: m.download_mb + " MB",
-      ram: m.ram_mb + " MB", license: m.license, state: m.ready ? t("ready") : m.reason })),
+      ram: m.ram_mb + " MB" + (m.ram_measured ? "" : " *"), license: m.license, state: m.ready ? t("ready") : m.reason })),
       ["model", "size", "ram", "license", "state"]));
   }
 

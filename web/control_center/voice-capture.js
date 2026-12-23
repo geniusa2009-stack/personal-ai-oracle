@@ -1,6 +1,9 @@
-// Runs on the audio thread: resamples the microphone to 16 kHz mono PCM16 and posts quarter-second chunks.
+// Runs on the audio thread: resamples the microphone to mono PCM16 (16 kHz unless asked otherwise) and posts quarter-second chunks.
 class Capture extends AudioWorkletProcessor {
-  constructor() { super(); this.step = sampleRate / 16000; this.at = 0; this.out = []; }
+  constructor(options) {                        // recognition wants 16 kHz, voice samples 24 kHz
+    super();
+    this.step = sampleRate / ((options.processorOptions || {}).rate || 16000); this.at = 0; this.out = [];
+  }
   process(inputs) {
     const input = inputs[0][0];
     if (!input) return true;

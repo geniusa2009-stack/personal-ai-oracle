@@ -26,7 +26,7 @@ const T = {
     daily_briefing:"وقت ملخص اليوم (فاضي = مقفول)", weekly_briefing_day:"يوم ملخص الأسبوع", off:"مقفول", daily_cap:"أقصى عدد إشعارات في اليوم",
     show_details:"اعرض نص الرسائل في الإشعار (هيظهر على شاشة القفل)", language:"لغة الإشعارات", save:"حفظ" },
 };
-const VIEWS = ["overview", "voice", "notifications", "approvals", "commitments", "tasks", "audit", "system"];
+const VIEWS = ["overview", "voice", "studio", "notifications", "approvals", "commitments", "tasks", "audit", "system"];
 let lang = localStorage.getItem("lang") === "ar" ? "ar" : "en";
 let token = sessionStorage.getItem("token") || "";
 let view = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "overview";
@@ -116,6 +116,7 @@ function preferenceForm(prefs) {
 
 async function content() {
   if (view === "voice") return Voice.content();
+  if (view === "studio") return Studio.content();
   const data = await api(view);
   if (view === "overview") {
     delete data.generated_at;
@@ -161,8 +162,8 @@ async function render(force) {
   } catch (e) { if (e.message !== "401") $("#notice").textContent = `${t("failed")}: ${e.message}`; }
 }
 
-function go(next) { if (next !== "voice") Voice.leave(); view = next; history.replaceState(null, "", "#" + next); $("#notice").textContent = ""; render(true); }
-function signedOut() { Voice.leave(); token = ""; sessionStorage.removeItem("token"); shown = ""; $("main").replaceChildren(); $("#login").hidden = false; }
+function go(next) { if (next !== "voice") Voice.leave(); if (next !== "studio") Studio.leave(); view = next; history.replaceState(null, "", "#" + next); $("#notice").textContent = ""; render(true); }
+function signedOut() { Voice.leave(); Studio.leave(); token = ""; sessionStorage.removeItem("token"); shown = ""; $("main").replaceChildren(); $("#login").hidden = false; }
 
 $("#login").addEventListener("submit", (e) => { e.preventDefault(); token = $("#token").value.trim(); $("#token").value = "";
   sessionStorage.setItem("token", token); $("#login").hidden = true; render(true); });

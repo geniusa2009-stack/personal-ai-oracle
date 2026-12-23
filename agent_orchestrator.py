@@ -71,6 +71,8 @@ def available_tools() -> list[dict[str, Any]]:
             "kind": "browser",
             "execution_scope": "oracle_isolated_browser",
         })
+    import mcp_tools
+    tools.extend(mcp_tools.available_tools())
     import deep_research
     tools.append({
         **deep_research.available_tool(),
@@ -320,6 +322,18 @@ def _execute_step(
                 "answer": "Research report could not be serialized.",
             })
         return result
+
+    if tool_id.startswith("mcp."):
+        import capability_gateway
+        import execution_policy
+        try:
+            arguments = execution_policy._payload(step["input"])
+        except Exception:
+            arguments = {}
+        result = capability_gateway.invoke(capability_gateway.Request(
+            tool_id, arguments, os.environ.get("ORACLE_MEMORY_SCOPE") or "user:oracle-owner", actor="orchestrator"))
+        return {**result, "tool_id": tool_id, "name": step["tool"]["name"], "input": "",
+                "result": str(result.get("result", ""))[:MAX_TOOL_OUTPUT_LENGTH]}
 
     if tool_id.startswith(("local.", "web.", "screen.", "desktop.")):
         is_cloud_runtime = os.environ.get("ORACLE_RUNTIME_MODE", "local").strip().lower() == "cloud"

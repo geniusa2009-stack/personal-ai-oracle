@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 import ai_core
 import capability_gateway as gateway
 import llm_provider
+import mcp_tools
 import oracle_contracts as contracts
 import oracle_memory  # noqa: F401  (registers the memory tools)
 import speech_engine
@@ -37,6 +38,7 @@ _T = {
            "confirm_open": "Open {x}? Confirm on screen.", "waiting": "Approve it on screen, then press confirm again.",
            "done": "Done.", "external": "That needs an AI model. No local model is set up, and you have not allowed "
                                         "sending your words to an outside service.",
+           "confirm_tool": "Use {x}? Confirm on screen.", "confirm_resume": "Approve it on screen, then confirm to continue.",
            "expired": "That request expired. Say it again.", "empty": "I didn't hear anything."},
     "ar": {"stopped": "حاضر.", "screen": "للأمان مش هقدر أوافق أو أبعت بالصوت. استخدم الزراير على الشاشة.",
            "status": "عندك {sends} رسايل مستنية موافقة، و{approvals} إجراءات مستنية، و{items} حاجات محتاجة انتباهك، "
@@ -46,6 +48,7 @@ _T = {
            "confirm_open": "أفتح {x}؟ أكد على الشاشة.", "waiting": "وافق عليه على الشاشة وبعدين اضغط تأكيد تاني.",
            "done": "تم.", "external": "ده محتاج نموذج ذكاء اصطناعي. مفيش نموذج محلي، ومسمحتش إن كلامك يتبعت لخدمة "
                                       "خارجية.",
+           "confirm_tool": "أستخدم {x}؟ أكد على الشاشة.", "confirm_resume": "وافق على الشاشة وبعدين أكد علشان أكمل.",
            "expired": "الطلب ده انتهى. قوله تاني.", "empty": "مسمعتش حاجة."},
 }
 
@@ -121,13 +124,17 @@ class Conversation:
         if re.match(r"(approve|send it|confirm|yes send|deny|وافق|ابعت|ابعتها|اكد)\b", plain):
             return self._reply(lang, "screen_only", _T[lang]["screen"])
         if re.search(r"(what s|what is|anything) (pending|waiting)|\bbrief(ing)? me\b|\b(my )?(status|briefing)\b$|"
-                     r"(ايه اللي|في ايه) مستني|عندي ايه|ملخص (اليوم|النهارده)", plain):
+                     r"(ايه اللي|في ايه) مستني|\b(ايه|اي)\b.*مستني|مستني\w* (ايه|اي)\b|عندي ايه|ملخص (اليوم|النهارده)", plain):
             counts = contracts.overview()["counts"]
             return self._reply(lang, "status", _T[lang]["status"].format(**counts))
         if content := _after(text, r"(remember that|remember|افتكر ان|افتكر|خلي بالك ان)\b"):
             return self._remember(lang, content)
         if query := _after(text, r"(what do you (remember|know) about|فاكر ايه عن|تعرف ايه عن)\b"):
             return self._recall(lang, query)
+        if match := mcp_tools.match_spoken(text):
+            tool_id, arguments, label = match
+            return self._propose(lang, "tool", label, _T[lang]["confirm_tool"].format(x=label),
+                                 tool=tool_id, arguments=arguments)
         if app := _after(text, r"(open|launch|افتح)\b"):
             app = re.sub(r"^(the app|app|تطبيق|برنامج)\s+", "", app, flags=re.I)
             return self._propose(lang, "open", app, _T[lang]["confirm_open"].format(x=app))
@@ -155,12 +162,12 @@ class Conversation:
         return self._reply(lang, "recall", said or _T[lang]["nothing"])
 
     # ------------------------------------------------------------------------------------------ confirmed actions
-    def _propose(self, lang: str, kind: str, value: str, say: str) -> dict[str, Any]:
+    def _propose(self, lang: str, kind: str, value: str, say: str, **extra: Any) -> dict[str, Any]:
         token = secrets.token_urlsafe(12)
         now = time.monotonic()
         with self.lock:
             self.pending = {k: v for k, v in self.pending.items() if v["until"] > now}
-            self.pending[token] = {"kind": kind, "value": value, "lang": lang, "until": now + CONFIRM_SECONDS}
+            self.pending[token] = {"kind": kind, "value": value, "lang": lang, "until": now + CONFIRM_SECONDS, **extra}
         return self._reply(lang, "proposal", say, confirm={"id": token, "kind": kind, "value": value})
 
     def confirm(self, token: str) -> dict[str, Any]:
@@ -176,9 +183,17 @@ class Conversation:
                 return self._propose(lang, "open", value, _T[lang]["waiting"])
             ok = out["status"] == "success" and out.get("exit_code", 0) == 0
             return self._reply(lang, "open", _T[lang]["done"] if ok else _T[lang]["failed"].format(x=out["result"][:200]))
-        return self._run_agents(lang, value)
+        if item["kind"] == "tool":
+            out = self._invoke(item["tool"], item["arguments"])
+            if out["status"] == "awaiting_approval":
+                return self._propose(lang, "tool", value, _T[lang]["waiting"], tool=item["tool"],
+                                     arguments=item["arguments"])
+            said = str(out.get("result", ""))[:1500]
+            return self._reply(lang, "tool", said or _T[lang]["done"] if out["status"] == "success"
+                               else _T[lang]["failed"].format(x=said[:300]))
+        return self._run_agents(lang, value, item.get("checkpoint", ""))
 
-    def _run_agents(self, lang: str, task: str) -> dict[str, Any]:
+    def _run_agents(self, lang: str, task: str, checkpoint: str = "") -> dict[str, Any]:
         cfg = speech_engine.settings()
         # the orchestrator may fall back between providers, so only the owner's consent covers running it
         only_local = local_model() and llm_provider.configured_provider_names() == ["ollama"]
@@ -187,12 +202,16 @@ class Conversation:
         import agent_orchestrator
         scope = contracts.owner_scope()
         try:
-            out = agent_orchestrator.run(task, workflow_scope=scope,
-                                         memory_scope=scope if only_local else None)
+            if checkpoint:       # continue exactly the paused action, once the owner has approved it
+                out = agent_orchestrator.resume(checkpoint, scope=scope)
+            else:
+                out = agent_orchestrator.run(task, workflow_scope=scope, memory_scope=scope if only_local else None)
         except agent_orchestrator.AgentError as exc:
             return self._reply(lang, "task", _T[lang]["failed"].format(x=str(exc)[:300]))
         if out.get("approval_pending"):
-            return self._reply(lang, "task", _T[lang]["screen"])
+            if not out.get("checkpoint_id"):
+                return self._reply(lang, "task", _T[lang]["screen"])
+            return self._propose(lang, "run", task, _T[lang]["confirm_resume"], checkpoint=out["checkpoint_id"])
         said = str(out.get("answer") or _T[lang]["done"])
         return self._reply(lang, "task", said[:1500])
 

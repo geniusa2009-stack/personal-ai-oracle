@@ -1,16 +1,19 @@
 """Voice routes of the Control Center. The same owner token and loopback guard as every other /api route."""
 from __future__ import annotations
 
+import base64
 import secrets
 import threading
 import time
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+import oracle_contracts as contracts
 import speech_commands
 import speech_engine
+import voice_studio
 
 SESSION_IDLE_SECONDS = 60
 
@@ -21,12 +24,19 @@ class Settings(BaseModel):
     wake_word_enabled: bool
     wake_phrase: str = Field(max_length=40)
     model: str = Field(max_length=20)
+    allow_fallback: bool
     language: str = Field(max_length=4)
     speak_replies: bool
     voice_en: str = Field(max_length=40)
     voice_ar: str = Field(max_length=40)
     allow_external_ai: bool
     idle_unload_seconds: int
+    voice_mode: str = Field(max_length=8)
+    voice_profile: str = Field(max_length=12)
+    accept_noncommercial_license: bool
+    clone_speed_percent: int
+    clone_steps: int
+    clone_guidance_tenths: int
 
 
 class Start(BaseModel):
@@ -44,12 +54,35 @@ class Token(BaseModel):
     id: str = Field(max_length=32)
 
 
+class Recording(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    wav: str = Field(max_length=12_000_000)          # base64 WAV
+    own_voice: bool
+    transcript: str = Field(default="", max_length=600)
+    profile_id: str = Field(default="", max_length=12)
+    name: str = Field(default="", max_length=40)
+    language: str = Field(default="en", max_length=2)
+
+
+class Choice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    profile_id: str = Field(default="", max_length=12)
+    sample_id: str = Field(default="", max_length=12)
+
+
+class Export(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(max_length=1000)
+    profile_id: str = Field(max_length=12)
+
+
 class Voice:
     """The one microphone session, recognizer, synthesizer and conversation of this process."""
 
     def __init__(self) -> None:
         self.recognizer = speech_engine.Recognizer()
-        self.synthesizer = speech_engine.Synthesizer()
+        self.cloner = voice_studio.Cloner(self.recognizer)
+        self.synthesizer = speech_engine.Synthesizer(self.cloner)
         self.conversation = speech_commands.Conversation()
         self.listener: speech_engine.Listener | None = None
         self.session = ""
@@ -61,9 +94,7 @@ class Voice:
             raise speech_engine.SpeechError("the microphone is turned off in voice settings")
         if mode == "wake" and not cfg["wake_word_enabled"]:
             raise speech_engine.SpeechError("the wake word is turned off in voice settings")
-        ready, why = self.recognizer.status(cfg["model"])
-        if not ready:                                   # never record what cannot be processed
-            raise speech_engine.SpeechError(f"speech recognition is not set up: {why}")
+        self.recognizer.plan(cfg)                        # never record what cannot be processed
         with self.lock:
             busy = self.listener and time.monotonic() - self.listener.seen < SESSION_IDLE_SECONDS
             if busy and self.listener.mode != "wake":
@@ -152,7 +183,11 @@ def register(app: FastAPI, guards: list, voice: Voice | None = None) -> Voice:
 
     @app.post("/api/voice/speak", dependencies=guards)
     def speak(body: Words):
-        return Response(safely(lambda: voice.synthesizer.speak(body.text)), media_type="audio/wav")
+        audio, used = safely(lambda: voice.synthesizer.speak_as_chosen(body.text))
+        headers = {"X-Oracle-Voice": used}
+        if voice.synthesizer.fallback:
+            headers["X-Oracle-Voice-Fallback"] = voice.synthesizer.fallback.encode("ascii", "replace").decode()
+        return Response(audio, media_type="audio/wav", headers=headers)
 
     @app.post("/api/voice/interrupt", dependencies=guards)
     def interrupt():
@@ -164,6 +199,61 @@ def register(app: FastAPI, guards: list, voice: Voice | None = None) -> Voice:
         voice.end()
         voice.conversation.reset()
         voice.recognizer.unload()
+        voice.cloner.unload()
         return {"ok": True}
+
+    def wav_of(body: Recording) -> bytes:
+        try:
+            return base64.b64decode(body.wav, validate=True)
+        except ValueError:
+            raise HTTPException(409, "the recording is not valid base64")
+
+    @app.get("/api/studio", dependencies=guards)
+    def studio():
+        cfg = speech_engine.settings()
+        return safely(lambda: {"consent": voice_studio.CONSENT, "profiles": voice_studio.profiles(), "settings": cfg,
+                               "engine_problem": voice_studio.engine_status(cfg), "license": voice_studio.LICENSE_NOTE})
+
+    @app.post("/api/studio/profile", dependencies=guards)
+    def create_profile(body: Recording):
+        return safely(lambda: {"id": voice_studio.create_profile(
+            body.name, body.language, wav_of(body), body.own_voice, voice.recognizer.transcribe)})
+
+    @app.post("/api/studio/sample", dependencies=guards)
+    def add_sample(body: Recording):
+        return safely(lambda: {"id": voice_studio.add_sample(
+            body.profile_id, wav_of(body), body.transcript, body.own_voice, voice.recognizer.transcribe)})
+
+    @app.post("/api/studio/reference", dependencies=guards)
+    def choose_reference(body: Choice):
+        safely(lambda: voice_studio.set_reference(body.profile_id, body.sample_id))
+        return {"ok": True}
+
+    @app.post("/api/studio/delete", dependencies=guards)
+    def delete(body: Choice):
+        """One sample, one profile, or (with neither named) everything."""
+        def work():
+            voice.cloner.unload()
+            if body.sample_id:
+                voice_studio.delete_sample(body.sample_id)
+            elif body.profile_id:
+                voice_studio.delete_profile(body.profile_id)
+            else:
+                voice_studio.delete_all()
+            cfg = speech_engine.settings()
+            if cfg["voice_profile"] and cfg["voice_profile"] not in {p["id"] for p in voice_studio.profiles()}:
+                speech_engine.set_settings({"voice_mode": "system", "voice_profile": ""}, owner_authorized=True)
+
+        safely(work)
+        return {"ok": True}
+
+    @app.post("/api/studio/export", dependencies=guards)
+    def export(body: Export):
+        audio, out = safely(lambda: voice_studio.export(voice.cloner, body.text, body.profile_id, contracts.owner_scope()))
+        if not audio:
+            return JSONResponse({"detail": "Approve this export under Approvals, then export again.",
+                                 "approval_id": out.get("approval_id", "")}, status_code=202)
+        return Response(audio, media_type="audio/wav", headers={
+            "Content-Disposition": 'attachment; filename="oracle-AI-generated-voice.wav"'})
 
     return voice

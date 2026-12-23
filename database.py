@@ -491,6 +491,10 @@ def _migrate_whatsapp_hardening(conn) -> None:
                  "kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', priority INTEGER NOT NULL, "
                  "status TEXT NOT NULL, not_before REAL NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, "
                  "attempted_at REAL NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL)")
+    conn.execute("CREATE TABLE IF NOT EXISTS oracle_speaker_profiles (id TEXT PRIMARY KEY, name TEXT NOT NULL, "
+                 "reference_id TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL)")
+    conn.execute("CREATE TABLE IF NOT EXISTS oracle_speaker_samples (id TEXT PRIMARY KEY, profile_id TEXT NOT NULL, "
+                 "audio BLOB NOT NULL, meta BLOB NOT NULL, created_at REAL NOT NULL)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_proactive_open ON oracle_proactive_items(status, priority, created_at)")
     conn.execute("CREATE TABLE IF NOT EXISTS oracle_worker_leases (name TEXT PRIMARY KEY, owner TEXT NOT NULL, "
                  "lease_expires REAL NOT NULL, heartbeat REAL NOT NULL, stats_json TEXT NOT NULL DEFAULT '{}')")
@@ -1283,6 +1287,7 @@ SENSITIVE_TABLES = [
     "oracle_channel_events", "oracle_channel_conversations", "oracle_wa_outbound", "oracle_channel_audit",
     "oracle_voice_samples", "oracle_voice_profiles", "oracle_media", "oracle_channel_contacts",
     "oracle_writing_corrections", "oracle_proactive_items", "oracle_notifications",
+    "oracle_speaker_samples", "oracle_speaker_profiles",
 ]
 
 
