@@ -18,7 +18,18 @@ ROLE_DEFAULTS = {
     "coder": ("ORACLE_AGENT_CODER", "coding", 0.15),
     "writer": ("ORACLE_AGENT_WRITER", "writing", 0.75),
     "reviewer": ("ORACLE_AGENT_REVIEWER", "reasoning", 0.1),
+    "architect": ("ORACLE_AGENT_ARCHITECT", "reasoning", 0.15),
+    "communicator": ("ORACLE_AGENT_COMMUNICATOR", "writing", 0.5),
+    "memory": ("ORACLE_AGENT_MEMORY", "fast", 0.1),
+    "mac": ("ORACLE_AGENT_MAC", "fast", 0.1),
+    "security": ("ORACLE_AGENT_SECURITY", "reasoning", 0.0),
+    "tester": ("ORACLE_AGENT_TESTER", "coding", 0.1),
+    "evaluator": ("ORACLE_AGENT_EVALUATOR", "reasoning", 0.0),
+    "manager": ("ORACLE_AGENT_MANAGER", "reasoning", 0.2),
 }
+
+# these judge other work, so they may only ever be granted read access
+READ_ONLY_ROLES = frozenset({"security", "evaluator"})
 
 
 def _env_first(*names: str) -> str | None:

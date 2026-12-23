@@ -11,10 +11,27 @@
 | 6 Learning | First slice | Small synthetic suites | No response-quality or hallucination evaluation |
 | 7 Knowledge graph | First slice | Synthetic data | No semantic retrieval or extraction from conversations |
 | 8 Identity | First slice | Synthetic data | Voice path and agents do not read it |
-| 9 Mac intelligence | Exists from earlier work | Earlier tests | Not revisited: Spaces, menus, clipboard and notification control not audited |
-| 10 Specialist teams | Partial, earlier work | Scenario 4 | 7 roles of the 12 asked; no parallel execution; no resource budgets |
+| 9 Mac intelligence | Exists from earlier work | Fake providers; code audit below | No display, notification or background-service control; live control not re-verified |
+| 10 Specialist teams | First slice | Scenario 4, `test_agent_teams.py` | No screen or chat to create a team; no automatic specialist choice or evidence-based result review; no time or memory budgets |
 | 11 End to end | 8 scenarios pass | `test_e2e_qualification.py` | Stand-ins only |
-| 12 Production | **Not started** | - | Needs real services, recovery drills, dependency and licence inventory, setup guide |
+| 12 Production | Started | Backup copy tested | [Setup and recovery](../setup-and-recovery.md) and [inventory](dependency-inventory.md) written; restore never drilled; nothing checked against real services; no dependency pins or security scan |
+
+## Mac control audit (read from the code)
+
+| Asked for | State |
+|---|---|
+| Applications, windows, menus, UI elements, keyboard and mouse | Verbs in `desktop_router.py` |
+| Spaces, Dock, dialogs | Through Peekaboo |
+| Clipboard | Read and write verbs, gated |
+| Files, developer commands, processes, system information | `local.*` tools with approvals |
+| Stale-target detection, before/after check, uncertain outcomes | In `desktop_router.py` |
+| Displays, notifications, background services | **Missing** |
+
+## Specialist teams
+
+Twelve requested roles exist as model profiles; they are not different programs. Security and evaluation agents can
+only hold read access. Each agent has a tool-call budget (100, or 20 when delegated, taken from the parent). Two
+workers can run independent tasks at once, but Oracle does not start a worker pool by itself.
 
 ## What the scenarios found
 

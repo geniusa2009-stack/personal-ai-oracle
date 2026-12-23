@@ -245,6 +245,10 @@ def run_task(scope: str, task: dict[str, Any], worker_id: str) -> dict[str, Any]
         ledger_idx = idx - current["steps"].get("ledger_base", 0)
         if (get_task(scope, task_id) or {}).get("status") != "running":      # cancelled since the check above
             return get_task(scope, task_id) or {}
+        if current["agent_id"]:
+            import agent_system
+            if not agent_system.spend_step(scope, current["agent_id"]):
+                return _stop(scope, task_id, "failed", "agent_step_budget_exhausted")
         workflow_ledger.begin_step(scope, current["workflow_id"], ledger_idx, tool_id, data)
         results = current["results"] + [{"i": idx, "status": "running", "tool_id": tool_id}]
         conn = get_conn()

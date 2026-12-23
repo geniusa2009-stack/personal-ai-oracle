@@ -35,6 +35,8 @@ TRANSITIONS = {
     "stopped": set(), "completed": set(), "failed": set(),
 }
 _CAP = re.compile(r"^(?:\*|[a-z][a-z0-9_]*\.(?:\*|[a-z][a-z0-9_.]*))$")
+DEFAULT_STEP_BUDGET = 100          # tool calls one agent may make, retries included
+DELEGATED_STEP_BUDGET = 20
 MAX_SKILL_BYTES = 20_000
 _SKILL_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 
@@ -55,6 +57,23 @@ def _caps(values: list[str]) -> list[str]:
         if not _CAP.match(cap):
             raise AgentError(f"invalid capability: {cap!r}")
     return out
+
+
+def _check_role(role: str, caps: list[str]) -> None:
+    if role in agent_profiles.READ_ONLY_ROLES and any(not c.endswith(".read") for c in caps):
+        raise AgentError(f"a {role} agent may only be granted read capabilities")
+
+
+def spend_step(scope: str, agent_id: str) -> bool:
+    """Take one tool call from the agent's budget. False when none is left."""
+    conn = get_conn()
+    try:
+        used = conn.execute("UPDATE oracle_agents SET steps_used=steps_used+1 "
+                            "WHERE agent_id=? AND scope=? AND steps_used<step_budget", (agent_id, scope)).rowcount
+        conn.commit()
+        return used == 1
+    finally:
+        conn.close()
 
 
 def _event(conn, scope: str, agent_id: str, event: str, detail: dict[str, Any] | None = None) -> None:
@@ -98,7 +117,7 @@ def list_agents(scope: str, *, state: str | None = None) -> list[dict[str, Any]]
 
 
 def create_agent(scope: str, name: str, role: str, objective: str, capabilities: list[str], *,
-                 parent_agent_id: str = "", start: bool = True) -> str:
+                 parent_agent_id: str = "", start: bool = True, step_budget: int | None = None) -> str:
     """Create a specialist agent. Its ceiling must fit inside its parent's, or Oracle's own (no parent)."""
     if role not in agent_profiles.ROLE_DEFAULTS:
         raise AgentError("unknown agent role")
@@ -107,6 +126,11 @@ def create_agent(scope: str, name: str, role: str, objective: str, capabilities:
     if not isinstance(objective, str) or not objective.strip() or len(objective) > 2000:
         raise AgentError("objective must be 1-2000 characters")
     caps = _caps(capabilities)
+    _check_role(role, caps)
+    if step_budget is None:        # a child takes a small share, so one delegation does not drain its parent
+        step_budget = DELEGATED_STEP_BUDGET if parent_agent_id else DEFAULT_STEP_BUDGET
+    if not isinstance(step_budget, int) or not 1 <= step_budget <= 1000:
+        raise AgentError("the step budget must be 1-1000")
     init_database()
     conn = get_conn()
     try:
@@ -118,13 +142,20 @@ def create_agent(scope: str, name: str, role: str, objective: str, capabilities:
             for cap in caps:
                 if not any(gateway.implies(g, cap) for g in ceiling):
                     raise AgentError(f"child capability {cap!r} exceeds the parent's ceiling")
+            # a child's steps come out of the parent's, so delegating cannot enlarge a budget
+            step_budget = min(step_budget, parent["step_budget"] - parent["steps_used"])
+            if step_budget < 1 or not conn.execute(
+                    "UPDATE oracle_agents SET step_budget=step_budget-? WHERE agent_id=? AND step_budget-steps_used>=?",
+                    (step_budget, parent_agent_id, step_budget)).rowcount:
+                raise AgentError("the parent has no step budget left to delegate")
         agent_id = uuid.uuid4().hex
         now = _now()
         conn.execute(
-            """INSERT INTO oracle_agents(agent_id,scope,name,role,objective,capabilities_json,parent_agent_id,state,created_at,updated_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            """INSERT INTO oracle_agents(agent_id,scope,name,role,objective,capabilities_json,parent_agent_id,state,created_at,updated_at,
+               step_budget)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
             (agent_id, scope, name.strip(), role, objective.strip(), json.dumps(caps), parent_agent_id,
-             "running" if start else "created", now, now))
+             "running" if start else "created", now, now, step_budget))
         _event(conn, scope, agent_id, "created", {"role": role, "parent": parent_agent_id})
         conn.commit()
     finally:
@@ -187,6 +218,7 @@ def widen_capabilities(scope: str, agent_id: str, capabilities: list[str], *, ow
     agent = get_agent(scope, agent_id)
     if agent is None:
         raise AgentError("agent not found in this scope")
+    _check_role(agent["role"], caps)
     if agent["parent_agent_id"]:
         parent = get_agent(scope, agent["parent_agent_id"])
         if parent is None or not all(any(gateway.implies(g, c) for g in parent["capabilities"]) for c in caps):
