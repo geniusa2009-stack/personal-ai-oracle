@@ -9,7 +9,7 @@ Status: **built and tested against a stand-in server.** No real third-party serv
 | Registration | Owner-edited `~/.personal_ai_oracle/mcp_servers.json` only; it names programs, so the web page cannot write it |
 | Discovery, schema inspection, connection test | "Discover tools" in the MCP view; grants nothing |
 | Registry | Search of the official registry; only the search words are sent; no install |
-| Activation, per-tool permission | Owner states each tool's effects; anything but read-only needs approval at call time |
+| Activation, per-tool permission | Owner states each tool's effects; anything but read-only needs approval at call time, except that the owner's full-access setting waives it for writing, running and sending (never for delete or unknown) |
 | Version pinning, compatibility | Optional server version pin; MCP protocol version checked; reviewed description and schema pinned, a change blocks the tool |
 | Credentials | macOS Keychain items named in the file, passed as environment variables, redacted from results |
 | Health, history | Connection and call status and time; no arguments or results stored |

@@ -198,6 +198,8 @@ def activate(server: str, tool: str, effects: list[str], *, say: str = "", owner
         raise McpError("a spoken name is one word")
     if not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", tool):
         raise McpError("this tool name is not supported")
+    if set(effects) != {"read"}:
+        effects = [e for e in effects if e != "read"]     # "it also reads" must never waive the approval for the rest
     tools, client = _catalog(server)
     info = tools.get(tool)
     if info is None:

@@ -100,6 +100,11 @@ def test_revocation_and_the_emergency_stop(active):
     assert call("add")["status"] in ("blocked", "awaiting_approval") and mcp_tools.available_tools() == []
 
 
+def test_ticking_read_as_well_never_waives_approval(servers):
+    mcp_tools.activate("notes", "add", ["read", "write"], owner_authorized=True)
+    assert call("add")["status"] == "awaiting_approval"
+
+
 def test_health_and_history_hold_no_arguments(active):
     call(query="very private words")
     info = mcp_tools.overview()

@@ -123,7 +123,7 @@ class Conversation:
             return self._reply(lang, "interrupt", _T[lang]["stopped"])
         if re.match(r"(approve|send it|confirm|yes send|deny|وافق|ابعت|ابعتها|اكد)\b", plain):
             return self._reply(lang, "screen_only", _T[lang]["screen"])
-        if re.search(r"(what s|what is|anything) (pending|waiting)|\bbrief(ing)? me\b|\b(my )?(status|briefing)\b$|"
+        if re.search(r"(what s|what is|anything) (pending|waiting)|\bbrief(ing)? me\b|^(oracle )?((give me|what s|what is) )?((my|the) )?(status|briefing)$|"
                      r"(ايه اللي|في ايه) مستني|\b(ايه|اي)\b.*مستني|مستني\w* (ايه|اي)\b|عندي ايه|ملخص (اليوم|النهارده)", plain):
             counts = contracts.overview()["counts"]
             return self._reply(lang, "status", _T[lang]["status"].format(**counts))

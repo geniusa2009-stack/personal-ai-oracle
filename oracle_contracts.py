@@ -99,7 +99,7 @@ def promises() -> list[Item]:
 
 
 def tasks() -> list[Item]:
-    cancellable = {"pending", "blocked", "awaiting_approval"}
+    cancellable = {"pending", "blocked", "awaiting_approval", "running"}
     return [Item("task", t["task_id"], t["title"], t["status"], detail=t.get("last_error") or "",
                  created_at=t["created_at"], source=t.get("workflow_id") or "",
                  actions=("cancel",) if t["status"] in cancellable else (),

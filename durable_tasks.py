@@ -243,6 +243,8 @@ def run_task(scope: str, task: dict[str, Any], worker_id: str) -> dict[str, Any]
                 return _stop(scope, task_id, "cancelled", f"agent_{agent_state}")
         tool_id, data = steps[idx]["tool_id"], blob["inputs"][idx]
         ledger_idx = idx - current["steps"].get("ledger_base", 0)
+        if (get_task(scope, task_id) or {}).get("status") != "running":      # cancelled since the check above
+            return get_task(scope, task_id) or {}
         workflow_ledger.begin_step(scope, current["workflow_id"], ledger_idx, tool_id, data)
         results = current["results"] + [{"i": idx, "status": "running", "tool_id": tool_id}]
         conn = get_conn()
@@ -271,6 +273,13 @@ def run_task(scope: str, task: dict[str, Any], worker_id: str) -> dict[str, Any]
 
         conn = get_conn()
         try:
+            if (get_task(scope, task_id) or {}).get("status") == "cancelled":
+                # cancelled while this step was out: record what really happened and start nothing else
+                _set(conn, task_id, results_json=json.dumps(results),
+                     next_step=idx + 1 if status in OK_STATUSES else idx)
+                conn.commit()
+                _finish_ledger(scope, current, "partial", "cancelled")
+                return get_task(scope, task_id) or {}
             if status in OK_STATUSES:
                 _set(conn, task_id, results_json=json.dumps(results), next_step=idx + 1,
                      lease_expires=_now() + LEASE_SECONDS)
@@ -483,11 +492,14 @@ def reconcile_task(scope: str, task_id: str, resolution: str) -> bool:
 
 
 def cancel_task(scope: str, task_id: str) -> bool:
+    """Stop further steps. A step already sent is not undone; its real result is still recorded."""
     conn = get_conn()
     try:
         cur = conn.execute(
-            """UPDATE oracle_tasks SET status='cancelled', lease_owner='', lease_expires=0, updated_at=?
-               WHERE task_id=? AND scope=? AND status IN ('pending','blocked','awaiting_approval')""",
+            """UPDATE oracle_tasks SET status='cancelled', lease_owner='', lease_expires=0, updated_at=?,
+               last_error=CASE WHEN status='running' THEN 'cancelled_while_running_dispatched_steps_not_undone'
+                               ELSE 'cancelled_by_owner' END
+               WHERE task_id=? AND scope=? AND status IN ('pending','blocked','awaiting_approval','running')""",
             (_now(), task_id, scope))
         conn.commit()
         return cur.rowcount == 1

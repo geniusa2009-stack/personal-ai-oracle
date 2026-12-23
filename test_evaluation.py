@@ -24,6 +24,12 @@ def test_the_synthetic_suites_pass_without_touching_this_database():
     assert database.get_conn().execute("SELECT COUNT(*) FROM memories").fetchone()[0] == before
 
 
+def test_the_suites_refuse_to_run_outside_a_throwaway_database(monkeypatch):
+    monkeypatch.delenv("ORACLE_EVAL_SANDBOX", raising=False)
+    with pytest.raises(RuntimeError, match="throwaway"):
+        evaluation._suites()
+
+
 def test_a_case_that_stops_passing_is_a_regression(monkeypatch):
     cases = [{"suite": "routing", "case": "a", "passed": True}]
     monkeypatch.setattr(evaluation, "run_suites", lambda: cases)

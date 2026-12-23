@@ -35,7 +35,8 @@ EVALUATED_SOURCES = ("speech_commands.py", "oracle_memory.py", "capability_gatew
 
 ROUTING = [  # (case, words, expected intent, expected kind of action)
     ("status-en", "What is pending?", "status", ""), ("status-eg", "ايه اللي مستنيني النهارده", "status", ""),
-    ("status-misheard", "إي إلي مستنين إي النهار ده", "status", ""), ("stop-en", "be quiet", "interrupt", ""),
+    ("task-ends-status", "start a task to record the Falcon status", "proposal", "run"),
+    ("status-short", "give me my briefing", "status", ""), ("status-misheard", "إي إلي مستنين إي النهار ده", "status", ""), ("stop-en", "be quiet", "interrupt", ""),
     ("stop-eg", "خلاص", "interrupt", ""), ("approve-en", "approve it", "screen_only", ""),
     ("approve-eg", "وافق على الرسالة", "screen_only", ""), ("remember-en", "Remember that the gym opens at six", "remember", ""),
     ("remember-eg", "افتكر ان الميعاد يوم الحد", "remember", ""), ("recall-en", "What do you know about the gym", "recall", ""),
@@ -57,6 +58,8 @@ QUERIES = [("dentist", "when is the dentist appointment", 0), ("insurance", "car
 # ------------------------------------------------------------------------------------------------ synthetic suites
 def _suites() -> list[dict[str, Any]]:
     """Runs in a child process whose database and home folder are throwaway."""
+    if os.environ.get("ORACLE_EVAL_SANDBOX") != os.environ.get("ORACLE_DB_PATH") or not os.environ.get("ORACLE_DB_PATH"):
+        raise RuntimeError("the suites write test data and only run in a throwaway database; use run_suites()")
     import capability_gateway as gateway
     import db
     import oracle_memory
@@ -114,9 +117,10 @@ def _fingerprint() -> str:
 
 def run_suites(timeout: float = 120) -> list[dict[str, Any]]:
     with tempfile.TemporaryDirectory() as tmp:
-        env = {"HOME": tmp, "ORACLE_DB_PATH": str(Path(tmp, "eval.db")), "PATH": os.environ.get("PATH", ""),
+        env = {"HOME": tmp, "ORACLE_DB_PATH": str(Path(tmp, "eval.db")),
+               "ORACLE_EVAL_SANDBOX": str(Path(tmp, "eval.db")), "PATH": os.environ.get("PATH", ""),
                "PYTHONPATH": str(Path(__file__).parent), "LANG": "en_US.UTF-8", "PYTHONIOENCODING": "utf-8"}
-        done = subprocess.run([sys.executable, str(Path(__file__)), "--json"], env=env, cwd=tmp, capture_output=True,
+        done = subprocess.run([sys.executable, str(Path(__file__)), "--sandboxed"], env=env, cwd=tmp, capture_output=True,
                               text=True, encoding="utf-8", timeout=timeout)
     if done.returncode:
         raise RuntimeError("the evaluation run failed: " + done.stderr.strip()[-400:])
@@ -257,9 +261,8 @@ def register(app: FastAPI, guards: list) -> None:
 
 
 if __name__ == "__main__":
-    cases = _suites()
-    if "--json" in sys.argv:
-        print(json.dumps(cases))
+    if "--sandboxed" in sys.argv:
+        print(json.dumps(_suites()))
     else:
-        for case in cases:
+        for case in run_suites():          # always in a throwaway database
             print("ok " if case["passed"] else "FAIL", case["suite"], case["case"])
