@@ -212,7 +212,8 @@ def test_without_a_downloaded_model_recognition_says_so(monkeypatch, tmp_path):
 
 FAKE_SERVER = """
 import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer        # HTTPServer resolves the host name on start: ~30 s on macOS CI runners
 class H(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
@@ -220,7 +221,7 @@ class H(BaseHTTPRequestHandler):
         self.send_response(200); self.end_headers()
         self.wfile.write('{"text": " [MUSIC] افتح Safari "}'.encode())
     def log_message(self, *a): pass
-HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H).serve_forever()
+TCPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H).serve_forever()
 """
 
 

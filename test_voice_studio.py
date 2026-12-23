@@ -190,7 +190,8 @@ def test_studio_routes():
 
 STAND_IN = """
 import base64, json, sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer        # HTTPServer resolves the host name on start: ~30 s on macOS CI runners
 config = json.load(open(sys.argv[sys.argv.index("--config") + 1]))
 assert config["host"] == "127.0.0.1" and config["models"][0]["family"] == "omnivoice"
 class H(BaseHTTPRequestHandler):
@@ -202,7 +203,7 @@ class H(BaseHTTPRequestHandler):
         self.send_response(200 if ok else 400); self.end_headers()
         self.wfile.write(b"RIFF" + body["reference_text"].encode() + b"|" + ref[:4])
     def log_message(self, *a): pass
-HTTPServer(("127.0.0.1", config["port"]), H).serve_forever()
+TCPServer(("127.0.0.1", config["port"]), H).serve_forever()
 """
 
 
