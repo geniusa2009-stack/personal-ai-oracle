@@ -28,6 +28,7 @@ import permissions
 import privacy
 import speech_engine
 import team as team_work
+import workbench
 
 BACKUPS = Path("~/OracleBackups")
 CAPABILITY_CHOICES = ("fs.read", "fs.write", "memory.read", "memory.write", "web.read", "system.read",
@@ -101,6 +102,11 @@ class MacAction(Strict):
 class Service(Strict):
     label: str = Field(max_length=128)
     allowed: bool
+
+
+class Work(Strict):
+    id: str = Field(max_length=40)
+    values: dict[str, str] = Field(default_factory=dict, max_length=20)
 
 
 class Folder(Strict):
@@ -215,7 +221,9 @@ def register(app: FastAPI, guards: list) -> None:
         database.init_database()
         return {"mode": privacy.mode(), "modes": list(privacy.MODES), "local_models_only": privacy.only_local_models(),
                 "categories": list(permissions.CATEGORIES), "kinds": list(permissions.KINDS[1:]),
-                "rules": permissions.rules(), "sent": privacy.recent(20)}
+                "rules": permissions.rules(), "sent": privacy.recent(20),
+                "model": {"provider": ai_core.default_provider_name(), "name": db.get_setting("model_name", ""),
+                          "local": local_models.installed(), "loaded": local_models.loaded()}}
 
     @app.post("/api/privacy/mode", dependencies=guards)
     def mode(body: Mode):
@@ -284,6 +292,20 @@ def register(app: FastAPI, guards: list) -> None:
         if status != "success":
             raise HTTPException(409, str(out.get("result", status))[:300])
         return {"state": "done"}
+
+    # ---- everything the older screens did
+    @app.get("/api/workbench", dependencies=guards)
+    def bench():
+        return {"actions": workbench.catalog()}
+
+    @app.post("/api/workbench/run", dependencies=guards)
+    def bench_run(body: Work):
+        try:
+            return {"text": workbench.as_text(workbench.run(body.id, body.values))[:100_000]}
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
+        except Exception as exc:                       # a failing outside service must not show its details
+            raise HTTPException(502, f"the action failed ({type(exc).__name__})")
 
     # ---- backups
     @app.get("/api/backup", dependencies=guards)

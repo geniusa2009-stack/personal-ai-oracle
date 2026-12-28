@@ -557,7 +557,9 @@ def test_macwork_provider_reports_missing_accessibility_permission_truthfully(tm
 def test_macwork_timeout_is_a_sent_error_and_router_marks_uncertain(tmp_path):
     from macwork_provider import MacWorkProvider
     policy(tmp_path, macwork_enabled=True)
-    prov = MacWorkProvider(_helper(tmp_path, "hang"), timeout=1)
+    prov = MacWorkProvider(_helper(tmp_path, "hang"), timeout=30)
+    prov.rpc.start()          # starting the helper may take seconds; only the action gets the short limit
+    prov.rpc.timeout = 1
     r = router(prov)
     res = r.execute("press_key", {"combo": "cmd+n"})
     assert res.status == "uncertain" and not [c for c in _helper_log(tmp_path) if c["method"] == "input.key"][1:]

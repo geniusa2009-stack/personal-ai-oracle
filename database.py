@@ -13,6 +13,8 @@ from datetime import datetime
 import os
 
 # نعيد استخدام نفس الاتصال/المسار/الإعدادات من db.py لضمان قاعدة بيانات واحدة
+import sqlite3
+
 from db import get_conn, init_db, DB_PATH, get_setting, set_setting  # noqa: F401
 
 
@@ -443,12 +445,21 @@ _MEMORY_PLATFORM_COLUMNS = (
 )
 
 
+def _add_column(conn, table: str, name: str, ddl: str) -> None:
+    """Two threads or processes may migrate a fresh database at once: the loser finds the column already there."""
+    try:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+    except sqlite3.OperationalError as exc:
+        if "duplicate column name" not in str(exc):
+            raise
+
+
 def _migrate_unified_platform(conn) -> None:
     """Additive, idempotent column migration for ``memories``; never drops or rewrites rows."""
     existing = {row[1] for row in conn.execute("PRAGMA table_info(memories)").fetchall()}
     for name, ddl in _MEMORY_PLATFORM_COLUMNS:
         if name not in existing:
-            conn.execute(f"ALTER TABLE memories ADD COLUMN {name} {ddl}")
+            _add_column(conn, "memories", name, ddl)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_subject ON memories(scope, subject_key, status)")
     if conn.execute("SELECT 1 FROM memories WHERE updated_at = '' LIMIT 1").fetchone():
         conn.execute("UPDATE memories SET updated_at = created_at WHERE updated_at = ''")
@@ -473,7 +484,7 @@ def _migrate_whatsapp_hardening(conn) -> None:
         existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
         for name, ddl in cols:
             if name not in existing:
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+                _add_column(conn, table, name, ddl)
     # PR #29 named the uncertain outbound state 'send_unknown'; it is now 'needs_owner_resolution' (same meaning, owner resolves).
     conn.execute("UPDATE oracle_wa_outbound SET status='needs_owner_resolution' WHERE status='send_unknown'")
     conn.execute("CREATE TABLE IF NOT EXISTS oracle_channel_contacts (transport TEXT NOT NULL, account TEXT NOT NULL, "
@@ -508,13 +519,13 @@ def _migrate_whatsapp_hardening(conn) -> None:
                          ("source", "TEXT NOT NULL DEFAULT 'explicit'"), ("valid_from", "TEXT NOT NULL DEFAULT ''"),
                          ("valid_to", "TEXT NOT NULL DEFAULT ''")):
         if have and column not in have:
-            conn.execute(f"ALTER TABLE knowledge_relations ADD COLUMN {column} {kind}")
+            _add_column(conn, "knowledge_relations", column, kind)
     have = {r[1] for r in conn.execute("PRAGMA table_info(oracle_agents)").fetchall()}
     for column, kind in (("step_budget", "INTEGER NOT NULL DEFAULT 100"), ("steps_used", "INTEGER NOT NULL DEFAULT 0"),
                          ("time_budget_s", "INTEGER NOT NULL DEFAULT 0"), ("seconds_used", "REAL NOT NULL DEFAULT 0"),
                          ("memory_mb", "INTEGER NOT NULL DEFAULT 0")):
         if have and column not in have:
-            conn.execute(f"ALTER TABLE oracle_agents ADD COLUMN {column} {kind}")
+            _add_column(conn, "oracle_agents", column, kind)
     conn.execute("CREATE TABLE IF NOT EXISTS oracle_identity (id INTEGER PRIMARY KEY AUTOINCREMENT, category TEXT NOT NULL, "
                  "value TEXT NOT NULL, source TEXT NOT NULL, confidence REAL NOT NULL, visibility TEXT NOT NULL, "
                  "enabled INTEGER NOT NULL DEFAULT 1, updated_at REAL NOT NULL, UNIQUE(category, value))")

@@ -59,7 +59,8 @@ const Team = ownerView("team", (d, act) => {
     el("div", { class: "card row" }, el("strong", {}, t(d.worker ? "worker_on" : "worker_off")),
       act(t(d.worker ? "worker_stop" : "worker_start"), "worker", { on: !d.worker })),
     el("div", { class: "card" }, el("div", { class: "row" }, name, role, parent), goal, el("p", {}, t("may")),
-      el("div", { class: "row" }, ...caps), el("div", { class: "row" }, budget, minutes, memory),
+      el("div", { class: "row" }, ...caps), el("div", { class: "row" }, ...[["budget", budget], ["minutes", minutes], ["memory_mb", memory]]
+        .map(([k, input]) => el("label", {}, t(k) + " ", input))),
       act(t("create_agent"), "agent", () => ({ name: name.value, role: role.value, objective: goal.value, parent: parent.value,
         capabilities: caps.filter((c) => c.firstChild.checked).map((c) => c.firstChild.value), budget: Number(budget.value),
         minutes: Number(minutes.value), memory_mb: Number(memory.value) }))),
@@ -92,7 +93,15 @@ const Privacy = ownerView("privacy", (d, act) => {
   const category = choose("category", d.categories.map((c) => [c, c])), hours = field(t("hours"));
   hours.value = "24";
   const kind = choose("kind", d.kinds.map((k) => [k, k])), subject = field(t("rule_subject")), resource = field(t("rule_resource"));
+  const provider = choose("provider", ["ollama", "openrouter", "openai", "gemini"].map((x) => [x, x]));
+  const model = choose("model", [["", "default"], ...d.model.local.map((m) => [m.name, `${m.name} (${m.mb} MB)`])]);
+  provider.value = d.model.provider; model.value = d.model.name || "";
   return [
+    el("div", { class: "card row" }, el("strong", {}, t("answered_by")), provider, model,
+      el("button", { type: "button", onclick: async () => {
+        try { await api("models", { provider: provider.value, model: model.value }); $("#notice").textContent = `${t("done")} ✓`; }
+        catch (e) { $("#notice").textContent = e.message; } } }, t("save")),
+      el("span", { class: "meta", dir: "ltr" }, d.model.loaded.join(", "))),
     ...d.modes.map((m) => el("div", { class: "card row" }, el("span", {}, (m === d.mode ? "● " : "○ ") + t("mode_" + m)),
       m === d.mode ? null : act(t("save"), "mode", { mode: m }))),
     el("p", { class: "meta" }, t("redaction_note")),
@@ -158,3 +167,27 @@ const Backup = ownerView("backup", (d, act) => {
     ...d.backups.map((b) => el("div", { class: "meta", dir: "ltr" }, b)),
   ];
 });
+
+Object.assign(T.en, { workbench:"Workbench", run:"Run", confirm_word:"Type CONFIRM" });
+Object.assign(T.ar, { workbench:"الأدوات", run:"شغل", confirm_word:"اكتب «تأكيد»" });
+
+const Workbench = ownerView("workbench", (d) => {
+  const groups = [...new Set(d.actions.map((a) => a.group))];
+  return groups.map((g) => el("details", { class: "card" }, el("summary", {}, g),
+    ...d.actions.filter((a) => a.group === g).map((a) => {
+      const inputs = a.fields.map((f) => field(f));
+      const sure = a.confirm ? field(t("confirm_word")) : null;
+      const out = el("pre", { class: "text", dir: "auto" });
+      return el("div", { class: "card" }, el("strong", {}, a[lang] || a.en),
+        el("div", { class: "row" }, ...inputs, sure, el("button", { type: "button", onclick: async (e) => {
+          e.target.disabled = true; out.textContent = t("working");
+          const values = Object.fromEntries(a.fields.map((f, i) => [f, inputs[i].value]));
+          if (sure) values.confirm = sure.value;
+          try { out.textContent = (await api("workbench/run", { id: a.id, values })).text; }
+          catch (err) { out.textContent = err.message; }
+          e.target.disabled = false;
+        } }, t("run"))), out);
+    })));
+});
+Object.assign(T.en, { answered_by:"Answered by" });
+Object.assign(T.ar, { answered_by:"مين بيرد" });

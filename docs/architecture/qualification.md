@@ -12,9 +12,9 @@
 | 7 Knowledge graph | First slice | Synthetic data | No semantic retrieval or extraction from conversations |
 | 8 Identity | First slice | Synthetic data | Voice path and agents do not read it |
 | 9 Mac intelligence | Extended | Displays and services read on the real Mac; changes tested with stand-ins; one real test notification | Resolution change and service control never run for real; no access to other apps' notifications |
-| 10 Specialist teams | Screen and worker added | `test_governance.py`, browser check | One tool per task from the screen; no automatic specialist choice or evidence-based review; no time or memory budgets |
+| 10 Specialist teams | Goal handling added | `test_local_models.py`, real runs with a local model | One tool per round; review is advisory; limits checked between steps |
 | 11 End to end | 8 scenarios pass | `test_e2e_qualification.py` | Stand-ins only |
-| 12 Production | Started | Recovery drill passes on a temporary database | No drill on the real data; no dependency pins or security scan; most real services unchecked |
+| 12 Production | Started | Recovery drill on a temporary database; pinned versions and a vulnerability scan in CI | No drill on real data; most real services unchecked |
 
 ## Mac control audit (read from the code)
 
@@ -56,5 +56,8 @@ See [privacy.md](privacy.md). The default is now `redacted`: private memory no l
 | Official MCP registry, DuckDuckGo search | One generic query each |
 | CoreGraphics, launchctl, macOS notifications | Read displays and services; posted one notification |
 
-Not checked: a language model (Ollama is installed with no models), WhatsApp or Meta, Peekaboo and MacWork control,
+Since then: `qwen2.5:3b` through Ollama for answers, memory, planning, tool calls and team goals
+([local-models.md](local-models.md)).
+
+Not checked: any outside language model, WhatsApp or Meta, Peekaboo and MacWork control,
 the cloud control plane, any signed-in MCP tool call.
